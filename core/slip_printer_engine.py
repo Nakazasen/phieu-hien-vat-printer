@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import xml.etree.ElementTree as ET
 import zipfile
@@ -23,6 +24,8 @@ from PyPDF2 import PageObject, PdfReader, PdfWriter
 from reportlab.graphics.barcode import code39
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.pagesizes import A4, landscape, letter
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
 ProgressCallback = Callable[[int, int, str], None]
@@ -1315,9 +1318,54 @@ def auto_fill_po(
     return result
 
 
-def create_overlay_pdf(records: list[SlipRecord], layout_config: dict[str, Any]) -> BytesIO:
+# PDF phải tự mang theo font. Helvetica của ReportLab không được nhúng, nên Acrobat/driver
+# máy in tự tìm font thay thế và có máy in ra ô vuông "?" dù màn hình vẫn đúng.
+SLIP_FONT = "SlipArial"
+SLIP_FONT_BOLD = "SlipArial-Bold"
+_SLIP_FONT_FILES = {SLIP_FONT: "arial.ttf", SLIP_FONT_BOLD: "arialbd.ttf"}
+
+
+def _ensure_slip_fonts() -> None:
+    """Register the Windows Arial faces; stop rather than emit a PDF without embedded fonts."""
+    registered = pdfmetrics.getRegisteredFontNames()
+    for name, file_name in _SLIP_FONT_FILES.items():
+        if name in registered:
+            continue
+        path = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / file_name
+        try:
+            pdfmetrics.registerFont(TTFont(name, str(path)))
+        except Exception as exc:
+            raise RuntimeError(
+                f"Không nạp được font '{path}' để nhúng vào PDF. "
+                "Vui lòng cài lại font Arial của Windows rồi tạo lại PDF."
+            ) from exc
+
+
+def _extra_font_characters(records: Iterable[SlipRecord]) -> str:
+    """Non-ASCII characters used by records (ReportLab always embeds all of ASCII)."""
+    return "".join(
+        sorted({ch for record in records for value in record.as_field_map().values() for ch in str(value) if ord(ch) > 127})
+    )
+
+
+def create_overlay_pdf(
+    records: list[SlipRecord],
+    layout_config: dict[str, Any],
+    *,
+    font_characters: str | None = None,
+) -> BytesIO:
+    """Draw one overlay page per record.
+
+    ``font_characters`` must be identical for every batch merged into one file: subsets
+    share a font name, and printers may cache a font by name.
+    """
+    _ensure_slip_fonts()
+    if font_characters is None:
+        font_characters = _extra_font_characters(records)
     buffer = BytesIO()
-    pdf_canvas = canvas.Canvas(buffer, pagesize=landscape(A4))
+    pdf_canvas = canvas.Canvas(buffer, pagesize=landscape(A4), initialFontName=SLIP_FONT)
+    for name in _SLIP_FONT_FILES:
+        pdfmetrics.getFont(name).splitString(font_characters, pdf_canvas._doc)
     for record in records:
         _draw_record_page(pdf_canvas, record, layout_config)
     pdf_canvas.save()
@@ -1465,7 +1513,9 @@ def _draw_record_page(pdf_canvas: canvas.Canvas, record: SlipRecord, layout_conf
             bc.drawOn(pdf_canvas, bc_item["x"], height - bc_item["y"])
 
     font = layout_config["font"]
-    pdf_canvas.setFont(font["name"], font["size"])
+    # Tên font trong layout_config (Helvetica ở các máy đã cài) được in bằng Arial nhúng, cùng độ rộng chữ.
+    font_name = SLIP_FONT_BOLD if str(font["name"]).endswith("Bold") else SLIP_FONT
+    pdf_canvas.setFont(font_name, font["size"])
     values = record.as_field_map()
 
     options = layout_config.get("options", {})
@@ -1502,7 +1552,7 @@ def _draw_record_page(pdf_canvas: canvas.Canvas, record: SlipRecord, layout_conf
                 float(item["x"]),
                 float(item["y"]),
                 height,
-                font["name"],
+                font_name,
                 float(font["size"]),
             )
             continue
@@ -1514,10 +1564,7 @@ def _draw_record_page(pdf_canvas: canvas.Canvas, record: SlipRecord, layout_conf
             is_bold = field_name in ("item_code", "item_name")
 
         if is_bold:
-            base_name = str(font["name"] or "Helvetica")
-            bold_font = base_name if base_name.endswith("Bold") else (
-                "Helvetica-Bold" if base_name.startswith("Helvetica") else base_name
-            )
+            bold_font = SLIP_FONT_BOLD
             target_size = float(font["size"]) + (1.0 if field_name in ("item_code", "item_name") else 0.0)
             max_w: float | None = None
             if field_name == "item_name":
@@ -1548,7 +1595,7 @@ def _draw_record_page(pdf_canvas: canvas.Canvas, record: SlipRecord, layout_conf
             else:
                 pdf_canvas.setFont(bold_font, target_size)
                 pdf_canvas.drawString(item["x"], height - item["y"], text)
-            pdf_canvas.setFont(font["name"], font["size"])
+            pdf_canvas.setFont(font_name, font["size"])
         else:
             pdf_canvas.drawString(item["x"], height - item["y"], text)
     pdf_canvas.showPage()
@@ -1736,10 +1783,12 @@ def generate_pdf_from_records(
     # Gom tất cả label PDF lại (chưa dàn trang)
     all_labels_pdf = fitz.open()
 
+    font_characters = _extra_font_characters(normalized_records)
+
     # Bước 1 & 2: Sinh Overlay và Merge theo lô để tiết kiệm RAM (đặc biệt là tránh PyPDF2 ngốn RAM)
     for i in range(0, total_records, BATCH_SIZE):
         batch = normalized_records[i:i + BATCH_SIZE]
-        overlay_buffer = create_overlay_pdf(batch, current_layout)
+        overlay_buffer = create_overlay_pdf(batch, current_layout, font_characters=font_characters)
         merged_labels_bytes = _merge_overlay_with_template_pages(overlay_buffer, template_pdf_path)
         
         batch_doc = fitz.open(stream=merged_labels_bytes, filetype="pdf")
