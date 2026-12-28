@@ -1,7 +1,9 @@
 """Structured content and asset paths for the Real-User Visual Guide (Cẩm nang Hướng dẫn Sử dụng Trực quan).
 
-Replaces the legacy spotlight overlay method with a comprehensive 6-chapter visual manual
-built from real screenshots of the live application populated with production data.
+Comprehensive 8-chapter visual manual built from real screenshots of the live application
+covering Excel batch printing, 5000PJ lookup & Split CAV, QR Split/Return, A4 6-slip sheet
+layout (8.5/10mm cutting gaps & bold item labels), KTCT/CTLK RBAC Kanban (PC0575/PC1097),
+Kaizen feedback dispatch, and Delta Auto-Update.
 """
 from __future__ import annotations
 
@@ -24,10 +26,10 @@ USER_GUIDE_CHAPTERS: list[dict[str, Any]] = [
     {
         "id": "ch01",
         "short_title": "1. Nhập Excel & Kiểm trùng EDI",
-        "title": "Nhập dữ liệu từ Excel & Kiểm tra trùng lặp mã EDI",
+        "title": "Nhập dữ liệu từ Excel & Kiểm tra trùng lặp mã EDI trên LAN",
         "summary": (
-            "Đọc hàng loạt dữ liệu từ file Excel (.xlsx/.xlsm), tự động phát hiện và tô đỏ các dòng đã từng in "
-            "(trùng Mã PO + Chi tiết + Phụ + Số thùng) trên cơ sở dữ liệu mạng LAN để ngăn chặn dán nhầm 2 tem trùng mã."
+            "Đọc hàng loạt dữ liệu từ file Excel (.xlsx/.xlsm), tự động đối chiếu cơ sở dữ liệu dùng chung trên LAN "
+            "bằng khóa giao dịch BEGIN IMMEDIATE để tô đỏ các dòng đã từng xuất (trùng PO + Chi tiết + Phụ + Số thùng)."
         ),
         "image_filename": "ch01_excel_import.png",
         "target_tab_index": 0,
@@ -35,55 +37,53 @@ USER_GUIDE_CHAPTERS: list[dict[str, Any]] = [
             {
                 "num": 1,
                 "color": "#2563EB",
-                "title": "Bấm nút 'Chọn' tại mục 'Tệp Excel' rồi bấm 'Nhập từ Excel' ở cột bên trái",
+                "title": "Chọn tệp Excel tại cột trái rồi bấm 'Nhập từ Excel'",
                 "detail": (
-                    "Chọn tệp Excel kế hoạch đóng gói (.xlsx hoặc .xlsm) từ máy tính hoặc ổ mạng, sau đó bấm 'Nhập từ Excel'. "
-                    "Hệ thống tự động đọc dữ liệu từ dòng 4, tự sinh số PO cho các dòng để trống PO, tự tra cứu CAV từ Server QC "
-                    "và nạp toàn bộ các thùng hợp lệ vào bảng."
+                    "Bấm nút 'Chọn' tại mục 'Tệp Excel (nếu nhập)' để chọn bảng kế hoạch (.xlsx hoặc .xlsm), sau đó bấm 'Nhập từ Excel'. "
+                    "Hệ thống tự đọc từ dòng 4, tự sinh số PO 10 chữ số cho các dòng để trống PO, tự tra CAV từ 5000PJ và nạp toàn bộ vào bảng."
                 ),
             },
             {
                 "num": 2,
                 "color": "#EF4444",
-                "title": "Kiểm tra các dòng tô đỏ cảnh báo trùng lặp mã EDI trên bảng dữ liệu",
+                "title": "Kiểm tra các dòng tô nền ĐỎ cảnh báo trùng lặp mã EDI",
                 "detail": (
-                    "Ngay khi nạp xong, phần mềm đối chiếu với cơ sở dữ liệu chung trên mạng LAN. "
-                    "Nếu thùng hàng đã từng được phát hành trước đó hoặc bị lặp ngay trong danh sách, cả dòng sẽ được tô nền đỏ "
-                    "để người vận hành nhận biết ngay lập tức."
+                    "Ngay khi nạp xong, phần mềm kiểm tra với CSDL dùng chung po_registry.db trên mạng LAN. "
+                    "Bất kỳ thùng nào đã từng in trước đó (kể cả vừa được máy khác xuất trong cùng chuyền) hoặc trùng ngay trong danh sách đều tô nền đỏ."
                 ),
             },
             {
                 "num": 3,
                 "color": "#10B981",
-                "title": "Đối chiếu hình ảnh '🔍 Xem trước tem in' thực tế ở khung bên phải",
+                "title": "Đối chiếu khung '🔍 Xem trước tem in' (hỗ trợ 1 tem & Cả tờ giấy)",
                 "detail": (
-                    "Bấm vào bất kỳ dòng nào trong bảng để xem trước 100% bố cục phiếu hiện vật sẽ in ra: "
-                    "bao gồm Mã vạch 1D (Code39), Mã QR 2D chuẩn 129 ký tự KDTVN, Số PO, Số lượng, CAV No. và Số thùng."
+                    "Bấm chọn từng dòng trong bảng để kiểm tra trực tiếp tem in bên phải: Mã hàng & Tên hàng in đậm, "
+                    "Mã vạch 1D Code 39, Mã QR 2D chuẩn 129 ký tự KDTVN, CAV No. và Box No."
                 ),
             },
             {
                 "num": 4,
                 "color": "#F59E0B",
-                "title": "Sử dụng nút '🗑️ Xóa dòng' hoặc '🗑️ Xóa tất cả' để làm sạch danh sách",
+                "title": "Dọn bảng bằng '🗑️ Xóa dòng' (Delete) hoặc '🗑️ Xóa tất cả'",
                 "detail": (
-                    "• Muốn xóa 1 dòng đang chọn trên bảng: bấm nút màu đỏ '🗑️ Xóa dòng' (hoặc phím Delete).\n"
-                    "• Muốn làm trống toàn bộ bảng danh sách tem: bấm nút '🗑️ Xóa tất cả' ở góc phải thanh tiêu đề bảng '📋 Danh sách tem sẵn sàng in'.\n"
-                    "• Lưu ý phân biệt: Nút '🧹 Xóa biểu mẫu' chỉ xóa trắng các ô đang gõ trên biểu mẫu nhập liệu chứ không xóa bảng bên dưới."
+                    "• Xóa 1 dòng đang chọn: bấm nút đỏ '🗑️ Xóa dòng' hoặc nhấn phím Delete.\n"
+                    "• Xóa toàn bộ danh sách chờ in: bấm '🗑️ Xóa tất cả' ở góc phải thanh tiêu đề bảng.\n"
+                    "• Phân biệt: nút '🧹 Xóa biểu mẫu' chỉ xóa trắng các ô nhập liệu phía trên, không làm mất bảng bên dưới."
                 ),
             },
         ],
         "tips": [
-            "Nếu bảng đang có cả dòng cũ đã xuất (tô đỏ) và dòng mới chưa xuất, khi bấm 'Tạo PDF' phần mềm sẽ hiện hộp thoại 'Có dòng trùng với tem đã xuất' — bạn chỉ cần bấm nút màu xanh 'Chỉ xuất X tem mới' để bỏ qua các dòng cũ và chỉ xuất đúng các tem mới.",
-            "Sau khi tạo PDF thành công, phần mềm sẽ TỰ ĐỘNG dọn sạch các dòng vừa xuất khỏi bảng chờ in để bạn nhập mã hàng tiếp theo mà không lo lẫn dòng cũ.",
+            "Nếu bảng đang lẫn dòng cũ đã xuất (tô đỏ) và dòng mới, khi bấm 'Tạo PDF' phần mềm sẽ hiện hộp thoại 'Một số tem đã được xuất' — hãy bấm nút xanh 'Chỉ xuất X tem mới' để bỏ qua tem cũ.",
+            "Ngay sau khi tạo file PDF thành công, phần mềm tự động dọn sạch các dòng vừa xuất khỏi bảng chờ in để bạn nhập lô kế tiếp mà không sợ in lặp.",
         ],
     },
     {
         "id": "ch02",
-        "short_title": "2. Nhập tay, Tra CSV & Tách CAV",
-        "title": "Nhập thủ công, Tự động tra cứu CSV (Inspection_data) & Chế độ Tách CAV",
+        "short_title": "2. Nhập tay, 5000PJ & Tách CAV",
+        "title": "Tra cứu dữ liệu chuẩn 5000PJ, Quy tắc nhập tay & Tách CAV",
         "summary": (
-            "Chỉ cần gõ Mã hàng (*), phần mềm sẽ tự động tìm kiếm trong thư mục Inspection_data trên mạng LAN "
-            "để điền Tên hàng, SL/thùng, Rev và danh sách CAV — đồng thời hỗ trợ chọn từng CAV khi bật công tắc Tách CAV."
+            "Tự động tra cứu tên linh kiện, SL/thùng, Rev và CAV từ thư mục Inspection_data (5000PJ) trên LAN; "
+            "áp dụng kiểm soát quyền nhập tay ngoài 5000PJ và hỗ trợ tách lẻ từng lòng khuôn (CAV)."
         ),
         "image_filename": "ch02_manual_cav.png",
         "target_tab_index": 0,
@@ -91,44 +91,44 @@ USER_GUIDE_CHAPTERS: list[dict[str, Any]] = [
             {
                 "num": 1,
                 "color": "#10B981",
-                "title": "Gõ 'Mã hàng (*)' (VD: 302YJ03340) — Tự động tra cứu CSV trên LAN",
+                "title": "Gõ 'Mã hàng (*)' (VD: 302YJ03340) — Tự động tra cứu CSV 5000PJ",
                 "detail": (
-                    "Sau khi ngừng gõ khoảng 0.4 giây, phần mềm tự động tra cứu tệp CSV mới nhất trong thư mục "
-                    "\\\\10.170.178.1\\...\\Inspection_data để điền chính xác Tên hàng, SL/thùng, Rev và danh sách CAV "
-                    "(ví dụ: 1, 2, 3, 4 hoặc 5, 6, 7, 8) mà không cần tra sổ tay."
+                    "Sau khi ngừng gõ ~0.4 giây (hoặc nhấn Enter), phần mềm tìm tệp CSV mới nhất trong \\\\10.170.178.1\\data\\5000PJ\\Inspection_data "
+                    "để tự điền Tên hàng, SL/thùng, Rev và danh sách CAV hợp lệ (ví dụ: 1, 2, 3, 4 hoặc 5, 6, 7, 8)."
                 ),
             },
             {
                 "num": 2,
                 "color": "#2563EB",
-                "title": "Nhập 'SL/thùng(*)' và 'Số thùng(*)' — Hệ thống tự cấp PO 10 số (11YYMMDDNN)",
+                "title": "Quy tắc 5000PJ vs Nhập tay ngoài dữ liệu chuẩn",
                 "detail": (
-                    "Ở chế độ mặc định, phần mềm tự động sinh số PO 10 chữ số theo quy tắc '11 + YYMMDD + số thứ tự trong ngày' "
-                    "(ví dụ: 1126103001, Chi tiết: 00010, Phụ: +001). Nếu nhập 'Số thùng(*) = 6', hệ thống sẽ tự bung thành 6 thùng từ 001/006 đến 006/006."
+                    "• Máy có quyền đọc 5000PJ (như PC1097 & máy line chuẩn) sẽ tự nạp dữ liệu chuẩn CSV như bình thường.\n"
+                    "• Tài khoản thường chưa được cấp quyền 'Cho phép tự nhập tay' khi mất đường dẫn 5000PJ sẽ bị khóa các ô thông số để chống tự ý sai lệch.\n"
+                    "• Riêng PC0575 (KTCT) hoặc user được Admin bật quyền nhập tay vẫn gõ thủ công được và vẫn qua khóa PO LAN."
                 ),
             },
             {
                 "num": 3,
                 "color": "#F59E0B",
-                "title": "Gạt công tắc 'Tách CAV' để chọn các lòng khuôn (CAV) thực tế đóng trong thùng",
+                "title": "Gạt công tắc 'Tách CAV' để chọn riêng từng lòng khuôn (CAV) trong thùng",
                 "detail": (
-                    "Khi gạt công tắc 'Tách CAV', thanh chọn 'Chọn CAV in:' sẽ hiện các ô tích (checkbox) tương ứng với các CAV hợp lệ của mã hàng. "
-                    "Bạn chỉ cần tích chọn đúng các số CAV cần in trên phiếu hiện vật (ví dụ: tích chọn CAV 5 và CAV 6)."
+                    "Khi gạt công tắc 'Tách CAV', thanh 'Chọn CAV in:' hiện các ô tích tương ứng với các CAV của mã hàng. "
+                    "Hãy tích chọn đúng những số CAV đóng thực tế vào thùng (VD: chỉ chọn CAV 1, 2) và theo dõi ô CAV No. bên phải cập nhật ngay."
                 ),
             },
             {
                 "num": 4,
                 "color": "#EF4444",
-                "title": "Bấm '➕ Thêm mới' để đưa xuống bảng (hoặc '🧹 Xóa biểu mẫu' để nhập lại)",
+                "title": "Nhập SL/thùng & Số thùng -> Bấm '➕ Thêm mới' để đưa vào bảng",
                 "detail": (
-                    "Bấm '➕ Thêm mới' để tạo các dòng tem xuống bảng '📋 Danh sách tem sẵn sàng in'. "
-                    "Nếu muốn xóa trắng các ô nhập liệu để gõ mã khác, bấm '🧹 Xóa biểu mẫu'. Nếu muốn làm trống cả bảng bên dưới, bấm '🗑️ Xóa tất cả'."
+                    "Phần mềm tự cấp PO 10 số duy nhất theo quy tắc '11 + YYMMDD + STT' (Chi tiết: 00010, Phụ: +001). "
+                    "Nếu gõ Số thùng = 4, hệ thống tự bung thành 4 tem liên tiếp từ 001/004 đến 004/004 đưa xuống bảng."
                 ),
             },
         ],
         "tips": [
-            "Nếu xuất PDF xong một lô và tiếp tục gõ mã hàng mới, phần mềm đã tự động dọn bảng và cấp số PO mới tiếp theo trong ngày (ví dụ từ 1126103001 lên 1126103002).",
-            "Khi bật/tắt công tắc 'Tách CAV' hoặc tích chọn các ô CAV, ảnh Xem trước bên phải sẽ cập nhật ngay lập tức để bạn kiểm tra ô CAV No. trước khi in.",
+            "Nếu bộ phận QC vừa bổ sung mã hàng mới vào CSV 5000PJ mà gõ chưa thấy, hãy bấm nút 🔄 cạnh ô Mã hàng để xóa bộ nhớ đệm và đọc lại ngay.",
+            "Bất kỳ người dùng nào nhập tay hay dùng 5000PJ khi bấm 'Tạo PDF' đều đi qua cơ chế khóa giao dịch BEGIN IMMEDIATE của po_registry.db nên không thể cấp trùng mã khóa trên cùng mạng LAN.",
         ],
     },
     {
@@ -136,8 +136,8 @@ USER_GUIDE_CHAPTERS: list[dict[str, Any]] = [
         "short_title": "3. Quét QR: Phân tách / Hoàn kho",
         "title": "Quét mã QR — Phân tách (分割), Hoàn kho (戻入) & Cấp lại phiếu",
         "summary": (
-            "Sử dụng súng bắn mã vạch 2D quét trực tiếp lên tem hiện vật cũ để giải mã 129 ký tự EDI: "
-            "tự động tính toán số lượng còn lại và cấp số PO nhánh chuẩn quy định KDTVN cho nghiệp vụ Chia lẻ thùng hoặc Hoàn kho."
+            "Dùng súng bắn mã vạch 2D quét trực tiếp lên phiếu hiện vật cũ để giải mã 129 ký tự EDI: "
+            "tự động trừ lùi số lượng và cấp số PO nhánh chuẩn quy định KDTVN cho Phân tách hoặc Hoàn kho."
         ),
         "image_filename": "ch03_qr_scan.png",
         "target_tab_index": 3,
@@ -145,53 +145,52 @@ USER_GUIDE_CHAPTERS: list[dict[str, Any]] = [
             {
                 "num": 1,
                 "color": "#2563EB",
-                "title": "Chuyển sang tab '📷 Quét QR' và bắn mã QR trên tem gốc",
+                "title": "Chuyển tab '📷 Quét QR', để bộ gõ EN và bắn súng vào ô nhập mã",
                 "detail": (
-                    "Đặt con trỏ chuột vào ô nhập mã QR rồi bóp cò súng quét mã vạch (hoặc dán chuỗi QR 129 ký tự và nhấn Enter). "
-                    "Hệ thống lập tức bóc tách Mã linh kiện, Tên hàng, Số PO gốc, Số lượng gốc và Số thùng."
+                    "Đặt con trỏ chuột vào ô nhập QR rồi bóp cò súng quét mã vạch (hoặc dán chuỗi QR 129 ký tự và nhấn Enter). "
+                    "Hệ thống tự động bóc tách Mã linh kiện, Tên hàng, Số PO gốc, Số lượng gốc, Rev và Số thùng."
                 ),
             },
             {
                 "num": 2,
                 "color": "#F59E0B",
-                "title": "Chọn đúng chế độ nghiệp vụ: Phân tách (分割) / Hoàn kho (戻入) / Cấp lại phiếu",
+                "title": "Chọn đúng chế độ nghiệp vụ ở thanh phân đoạn phía trên",
                 "detail": (
-                    "• Phân tách (分割 - Chia nhỏ): Tách 1 thùng lớn thành các thùng nhỏ hơn (mã đuôi 10010, 20010...).\n"
-                    "• Hoàn kho (戻入 - Trả kho): Nhập lại hàng dư về kho với số lượng thực tế (mã đuôi 80010, 90010...).\n"
-                    "• Cấp lại phiếu (Reissue): In lại nguyên trạng tem bị rách/mờ."
+                    "• Phân tách (分割 - Chia lẻ thùng): Tách thùng lớn thành thùng nhỏ (PO chi tiết tự tăng 10010, 20010...).\n"
+                    "• Hoàn kho (戻入 - Trả kho dư): Trả hàng dư về kho theo số lượng thực tế (đuôi 80010, 90010...).\n"
+                    "• Cấp lại phiếu: In lại nguyên vẹn thông tin tem bị rách, mờ hoặc mất."
                 ),
             },
             {
                 "num": 3,
                 "color": "#10B981",
-                "title": "Nhập Số lượng tách mới — Hệ thống tự động kiểm tra và trừ lùi",
+                "title": "Nhập Số lượng mới — Hệ thống tự kiểm tra hợp lệ và trừ lùi",
                 "detail": (
-                    "Nhập số lượng cần tách ra (nhỏ hơn số lượng gốc trên tem). Khung xem trước bên dưới sẽ hiển thị "
-                    "rõ chuỗi QR 129 ký tự mới và số PO chi tiết được hệ thống tự động cấp phát."
+                    "Gõ số lượng tách/hoàn kho (phải nhỏ hơn số lượng gốc khi phân tách). "
+                    "Khung kiểm tra bên dưới sẽ tính toán ngay mã nhánh chưa từng tồn tại trên LAN DB."
                 ),
             },
             {
                 "num": 4,
                 "color": "#EF4444",
-                "title": "Bấm '✅ Xác nhận & Đưa vào danh sách in'",
+                "title": "Kiểm tra chuỗi QR 129 ký tự mới & Bấm '➕ Thêm vào danh sách in'",
                 "detail": (
-                    "Dòng dữ liệu sau khi tách/hoàn kho sẽ được chuyển thẳng sang bảng danh sách in ở Tab 1 để bạn "
-                    "kết xuất ra file PDF cùng các tem khác."
+                    "Đưa trực tiếp tem mới sang bảng danh sách chờ in ở Tab 1 để in PDF đơn lẻ hoặc in gộp cùng các tem khác."
                 ),
             },
         ],
         "tips": [
-            "Nếu súng quét mã vạch đang để chế độ gõ tiếng Việt (Unikey), hãy chuyển sang chế độ Tiếng Anh (EN) để tránh bị biến dạng ký tự trong chuỗi QR 129 ký tự.",
-            "Hệ thống lưu vết toàn bộ lịch sử các lần Phân tách (分割) của cùng 1 thùng để tự động tăng số thứ tự nhánh mà không bị trùng.",
+            "Luôn tắt chế độ gõ tiếng Việt (chuyển Unikey sang EN) trước khi bắn súng quét QR, nếu không chuỗi 129 ký tự sẽ bị chèn dấu làm sai định dạng.",
+            "Lịch sử các lần Phân tách của cùng một số PO gốc được đồng bộ trên mạng LAN để nhánh sau luôn tăng tiếp mà không bao giờ trùng nhánh trước.",
         ],
     },
     {
         "id": "ch04",
-        "short_title": "4. Xem trước Tem & Xuất PDF In ấn",
-        "title": "Xem trước Tem hiện vật & Xuất file PDF in ấn (Chuẩn A4 / Letter)",
+        "short_title": "4. Xem trước & Xuất PDF A4 6 tem",
+        "title": "Xem trước Cả tờ giấy & Xuất file PDF A4 6 tem (Khe cắt rộng, Chữ đậm)",
         "summary": (
-            "Hiểu rõ ý nghĩa từng vùng thông tin trên phiếu hiện vật (現品票) và quy trình xuất file PDF "
-            "chuẩn kích thước thực 100% (A4: 6 tem/trang hoặc Letter: 4 tem/trang có khe cắt 5.0mm)."
+            "Kiểm tra trước cả tờ A4 trước khi in, áp dụng phôi tem cao 90.0 mm có khe cắt dao bàn 8.5 / 8.0 mm, "
+            "viền đáy liền nét 4px và in đậm Mã hàng + Tên linh kiện để dễ đối chiếu tại line."
         ),
         "image_filename": "ch04_pdf_export.png",
         "target_tab_index": 0,
@@ -199,54 +198,55 @@ USER_GUIDE_CHAPTERS: list[dict[str, Any]] = [
             {
                 "num": 1,
                 "color": "#F59E0B",
-                "title": "Chọn khổ giấy in phù hợp với phôi giấy tại xưởng (A4 hoặc Letter)",
+                "title": "Bật công tắc '1 tem' / 'Cả tờ giấy' ngay trên khung Xem trước",
                 "detail": (
-                    "• A4 (6 phiếu/trang): Dàn 2 cột × 3 hàng cho giấy A4 tiêu chuẩn.\n"
-                    "• Letter (4 phiếu/trang): Dàn 2 cột × 2 hàng với lề trên/dưới rộng và khe cắt ngang 5.0mm chính giữa."
+                    "Chọn '1 tem' để soi kỹ từng ký tự, mã vạch và QR; chọn 'Cả tờ giấy' để xem trước bố cục đủ 6 tem/trang A4 "
+                    "(hoặc 4 tem/trang Letter) kèm đường nét đứt căn dao cắt và thông số khe cắt hiện hành."
                 ),
             },
             {
                 "num": 2,
                 "color": "#10B981",
-                "title": "Bấm nút 'Tạo PDF' (Tự động lưu lịch sử EDI & dọn sạch bảng chờ in)",
+                "title": "Chọn khổ giấy 'A4 (6 tem)' hoặc 'Letter (4 tem)' ở cột bên trái",
                 "detail": (
-                    "Khi bấm 'Tạo PDF' ở cột trái, phần mềm xuất file PDF chuẩn kích thước thực, đồng thời đăng ký mã EDI lên mạng LAN "
-                    "và tự động làm sạch các dòng vừa xuất khỏi bảng chờ in để sẵn sàng cho mã hàng tiếp theo."
+                    "• A4 (6 phiếu/trang): Sử dụng phôi 90.0 mm chuẩn mới, mặc định khe ngang giữa 2 hàng là 8.5 mm, "
+                    "khe dọc giữa 2 cột là 8.0 mm, lề trên/dưới 5.0 mm — đủ rộng để dao cắt bàn cắt nhiều tờ một lúc không lẹm vào chữ.\n"
+                    "• Letter (4 phiếu/trang): Dàn 2×2 tự động giãn rộng khe hàng 20.0 mm · khe cột 13.0 mm (lề trên/dưới 39.7 mm · lề trái/phải 5.1 mm)."
                 ),
             },
             {
                 "num": 3,
                 "color": "#2563EB",
-                "title": "Bấm '📂 Mở PDF vừa tạo' và thiết lập máy in ở chế độ Actual Size (100%)",
+                "title": "Bấm 'Tạo PDF' -> 'Mở PDF vừa tạo' & Chọn tỷ lệ in Actual Size (100%)",
                 "detail": (
-                    "Khi hộp thoại in của trình đọc PDF (Adobe Reader / Edge) hiện ra, BẮT BUỘC chọn 'Actual Size' "
-                    "hoặc 'Tỷ lệ 100%' (KHÔNG chọn 'Fit to Printable Area') để kích thước tem và mã vạch không bị co nhỏ."
+                    "Khi in hàng loạt từ Adobe Reader / Microsoft Edge, BẮT BUỘC chọn 'Actual Size' (hoặc Scale 100%) "
+                    "và TẮT chế độ 'Fit to printable area / Shrink to fit' để máy in giữ nguyên khoảng khe cắt chuẩn 8.5–10.0 mm."
                 ),
             },
             {
                 "num": 4,
                 "color": "#EF4444",
-                "title": "Kiểm tra 4 vùng trọng yếu trên mặt phiếu hiện vật sau khi in",
+                "title": "Kiểm tra 4 điểm trọng yếu trên bản PDF xuất ra",
                 "detail": (
-                    "1) Mã vạch 1D Code39 (Part No. & Quantity) sắc nét, không đứt nét.\n"
-                    "2) Mã QR 2D góc phải hiển thị rõ ràng.\n"
-                    "3) Ô 'No. (Số thùng / Khuôn)' và 'CAV No.' đúng thực tế.\n"
-                    "4) Ô đóng dấu xác nhận QC (品質保証) không bị chữ đè lên."
+                    "1) Mã hàng & Tên hàng in ĐẬM (Arial Bold) nổi bật, tự co vừa khung không tràn sang cột PD.\n"
+                    "2) Khung viền đen đáy tem & các góc tem liền nét sắc sảo.\n"
+                    "3) Mã vạch 1D Code 39 & Mã QR 35.28 × 35.28 mm chuẩn tỉ lệ.\n"
+                    "4) Ô Line QC, Part QC, PD, Box No. và CAV No. sạch sẽ, rõ nét."
                 ),
             },
         ],
         "tips": [
-            "Khi chọn khổ giấy 'Letter (4 phiếu)', phần mềm sẽ hiển thị hộp thoại nhắc nhở kiểm tra khay giấy máy in để tránh in nhầm khổ Letter lên phôi giấy A4.",
-            "Tất cả các file PDF đã tạo đều được lưu tự động trong thư mục output để có thể mở lại bất cứ lúc nào.",
+            "Nếu cắt chồng rất dày bằng dao cắt bàn vẫn cần khe hàng lớn hơn nữa, hãy sang Tab 'Chỉnh sửa Layout PDF' chọn Preset 'Khe hàng tối đa 10.0 mm' (khe hàng tăng lên 10.0 mm).",
+            "Khi chọn 'Letter (4 tem)', phần mềm sẽ hiện hộp thoại nhắc kiểm tra lại khay giấy máy in trước khi in.",
         ],
     },
     {
         "id": "ch05",
-        "short_title": "5. Chỉnh Layout 2026 & Lịch sử EDI",
-        "title": "Tùy chỉnh Layout tem 2026, Lịch sử đăng ký EDI & Kho Master linh kiện",
+        "short_title": "5. Dàn trang A4/Letter & Lịch sử",
+        "title": "Tùy chỉnh Khe cắt A4 / Letter, Layout tem & Lịch sử EDI",
         "summary": (
-            "Tinh chỉnh tọa độ X/Y, cỡ chữ từng trường trên phiếu theo từng dòng máy in thực tế tại xưởng, "
-            "bật/tắt hiển thị Tổng số lượng & Số thứ tự thùng, và tra cứu lịch sử mã PO đã phát hành."
+            "Điều chỉnh khe cắt theo dao cắt thực tế tại xưởng ngay trên UI, bật/tắt tùy chọn hiển thị thông minh "
+            "trên tem và tra cứu, thu hồi lịch sử PO đã phát hành."
         ),
         "image_filename": "ch05_layout_history.png",
         "target_tab_index": 1,
@@ -254,88 +254,207 @@ USER_GUIDE_CHAPTERS: list[dict[str, Any]] = [
             {
                 "num": 1,
                 "color": "#10B981",
-                "title": "Sử dụng 'Tùy chọn hiển thị thông minh (2026)' ở Tab Tinh chỉnh Layout",
+                "title": "Dàn trang A4 (6 tem) / Letter (4 tem) & Khe dao cắt (mm) ở Tab Layout",
                 "detail": (
-                    "Bạn có thể bật hoặc tắt 2 công tắc:\n"
-                    "• Hiển thị tổng số lượng của cả lô (VD: '50 / Tổng: 200').\n"
-                    "• Hiển thị số thứ tự thùng trên tổng số thùng (VD: '00001 / 4 thùng')."
+                    "Chọn khổ giấy A4 hoặc Letter rồi chọn nhanh Preset:\n"
+                    "• A4: Cân bằng (hàng 8.5 mm · cột 8.0 mm), Khe hàng 10.0 mm, hoặc Khe cột 17.3 mm.\n"
+                    "• Letter: Cân bằng cắt giữa tờ (hàng 20.0 mm · cột 13.0 mm), Khe cực rộng (30.0 / 14.0 mm), Khe cột tối đa 23.2 mm, hoặc Sát mép trên 8.0 mm.\n"
+                    "Hoặc tự nhập số mm, bật/tắt đường nét đứt căn dao cắt rồi bấm '📐 Áp dụng & Lưu dàn trang'."
                 ),
             },
             {
                 "num": 2,
                 "color": "#2563EB",
-                "title": "Tinh chỉnh tọa độ (X, Y, Rộng, Cao, Cỡ chữ) cho từng trường thông tin",
+                "title": "Bật/Tắt 'Tùy chọn hiển thị thông minh' (Ẩn tổng SL / Ẩn PACKAGE QTY)",
                 "detail": (
-                    "Chọn một trường trong bảng (ví dụ: Mã linh kiện, Mã QR, CAV No.), điều chỉnh thông số ở khung bên phải "
-                    "rồi bấm 'Áp dụng cho mục đang chọn' -> '💾 Lưu làm mặc định' để áp dụng lâu dài cho máy tính đó."
+                    "• 'Chỉ in SL thùng (ẩn tổng SL)': In gọn số lượng 1 thùng (VD: 100) thay vì '100 / 300'.\n"
+                    "• 'Ẩn số thùng tại ô PACKAGE QTY': Để trống ô cạnh mã vạch PACKAGE QTY khi mẫu xưởng yêu cầu ghi tay.\n"
+                    "(Hai công tắc này cũng đặt sẵn ngay trên khung Xem trước ở Tab 1 để bấm nhanh.)"
                 ),
             },
             {
                 "num": 3,
                 "color": "#F59E0B",
-                "title": "Tra cứu hoặc thu hồi mã PO tại tab '🗄️ Lịch sử Đăng ký EDI' & '📦 Master Linh Kiện'",
+                "title": "Dịch chuyển tọa độ từng trường & Lưu / Khôi phục mặc định",
                 "detail": (
-                    "• Tab 'Lịch sử Đăng ký EDI': Tìm kiếm mọi thùng hàng đã từng in theo Mã linh kiện hoặc Số PO; hỗ trợ xóa bản ghi in nhầm để cấp lại số PO.\n"
-                    "• Tab 'Master Linh Kiện': Quản lý danh mục linh kiện nội bộ để tự động gợi ý khi không có mạng LAN."
-                ),
-            },
-        ],
-        "tips": [
-            "Nếu vô tình chỉnh lệch bố cục tem, chỉ cần bấm nút '↺ Khôi phục mặc định gốc' ở cuối khung bên phải để đưa toàn bộ tọa độ về chuẩn nhà máy.",
-            "Có thể xuất cấu hình Layout ra file JSON ('📤 Xuất JSON') để chép sang các máy tính khác trong cùng chuyền sản xuất.",
-        ],
-    },
-    {
-        "id": "ch06",
-        "short_title": "6. Xử lý sự cố & Chế độ Offline",
-        "title": "Xử lý sự cố thường gặp (Mất mạng LAN / Offline PO, Nạp lại CSV, Cập nhật)",
-        "summary": (
-            "Hướng dẫn cách xử lý nhanh tại xưởng khi đường truyền mạng LAN bị gián đoạn, khi cần nhập số PO chỉ định "
-            "bằng tay, hoặc khi tệp CSV dữ liệu kiểm tra vừa được cập nhật mới."
-        ),
-        "image_filename": "ch06_troubleshooting.png",
-        "target_tab_index": 0,
-        "steps": [
-            {
-                "num": 1,
-                "color": "#10B981",
-                "title": "Quan sát đèn báo trạng thái kết nối LAN DB trên thanh tiêu đề",
-                "detail": (
-                    "• Đèn Xanh ('🟢 LAN DB: Đã kết nối'): Hệ thống tự động đồng bộ lịch sử chống trùng và tự cấp số PO mới.\n"
-                    "• Đèn Đỏ ('🔴 LAN DB: Mất kết nối (Offline)'): Máy tính đang mất kết nối tới ổ mạng chung; phần mềm tự động chuyển sang cơ sở dữ liệu dự phòng trên máy."
-                ),
-            },
-            {
-                "num": 2,
-                "color": "#F59E0B",
-                "title": "Bấm nút khóa 🔓/🔒 cạnh ô 'PO (tự sinh)' khi cần tự gõ số PO thủ công",
-                "detail": (
-                    "Khi mất mạng LAN hoặc khi khách hàng/kế hoạch yêu cầu in đúng một số PO chỉ định (thay vì số PO 10 chữ số tự sinh), "
-                    "hãy bấm vào biểu tượng 🔓 cạnh ô PO để mở khóa và gõ trực tiếp số PO vào ô."
-                ),
-            },
-            {
-                "num": 3,
-                "color": "#2563EB",
-                "title": "Bấm nút 🔄 (Đọc lại CSV) hoặc 📁 (Đổi thư mục CSV) khi chưa thấy mã hàng mới",
-                "detail": (
-                    "Nếu bộ phận QC vừa cập nhật file CSV mới vào thư mục Inspection_data, hãy bấm nút '🔄' để xóa bộ nhớ đệm "
-                    "và đọc lại ngay lập tức. Nếu đường dẫn mạng thay đổi, bấm '📁' để chọn lại thư mục chứa CSV."
+                    "Chọn trường trong bảng tọa độ, chọn bước nhảy 1 / 5 / 15 mm, bấm D-pad điều hướng hoặc thay đổi kích thước "
+                    "rồi bấm '💾 Lưu vị trí này'. Nếu lỡ chỉnh lệch, bấm '⚙️ Khôi phục gốc' để đưa về chuẩn A4 v2."
                 ),
             },
             {
                 "num": 4,
                 "color": "#EF4444",
-                "title": "Bấm 'Kiểm tra bản cập nhật' & Nhật ký chẩn đoán theo ngày (error_log)",
+                "title": "Tra cứu tại tab '📊 Lịch sử Đăng ký EDI' & '📋 Master Linh Kiện'",
                 "detail": (
-                    "Phần mềm tự động kiểm tra bản cập nhật mới tại \\\\fstvn01\\...\\PMintemEDI. Mọi sự kiện thao tác, cảnh báo trùng tem "
-                    "và lỗi phát sinh đều được ghi tự động theo từng ngày (error_log_YYYY-MM-DD.log) và tự động dọn dẹp các ngày cũ nhất khi vượt ngưỡng 500 MB."
+                    "• Tab Lịch sử EDI: Tìm kiếm mọi thùng hàng đã xuất theo Mã linh kiện hoặc Số PO; xóa bản ghi in nhầm để giải phóng mã.\n"
+                    "• Tab Master Linh Kiện: Tra cứu thông số linh kiện nội bộ đã đồng bộ."
                 ),
             },
         ],
         "tips": [
-            "Bạn có thể mở lại Cẩm nang Hướng dẫn Trực quan này bất cứ lúc nào bằng cách bấm nút '💡 Hướng dẫn' trên góc phải hoặc nhấn phím tắt F1.",
-            "Nếu muốn in bộ tài liệu hướng dẫn này ra giấy A4 để dán tại bàn đóng gói, hãy bấm nút '📄 Mở / In file PDF hướng dẫn' ở góc trên của cửa sổ Hướng dẫn.",
+            "Phần mềm tự động kiểm tra giới hạn lề dưới & lề phải (>= 0 mm) trước khi lưu dàn trang A4 để đảm bảo tem không bao giờ bị cắt mất rìa trang giấy.",
+            "Chuỗi mã QR 129 ký tự luôn lưu đủ 100% dữ liệu gốc bất kể bạn bật hay tắt các tùy chọn hiển thị trên mặt giấy.",
+        ],
+    },
+    {
+        "id": "ch06",
+        "short_title": "6. Phân quyền & Kanban Admin",
+        "title": "Phân quyền KTCT / CTLK (PC0575 & PC1097) & Menu Kanban Quản trị viên",
+        "summary": (
+            "Kiểm soát user mở phần mềm ngay lúc khởi động, phân tách 2 cấp quản trị PC0575 (Super Admin KTCT) "
+            "và PC1097 (Semi Admin CTLK) với bảng Kanban/chi tiết, tra cứu Active Directory và nhật ký bảo mật."
+        ),
+        "image_filename": "ch06_rbac_admin.png",
+        "target_tab_index": 0,
+        "steps": [
+            {
+                "num": 1,
+                "color": "#2563EB",
+                "title": "Cổng kiểm soát khi mở app — Chặn người dùng chưa cấp phép",
+                "detail": (
+                    "Khi khởi chạy, phần mềm tự đọc Tài khoản Windows + Tên máy PC đối chiếu với sổ phân quyền dùng chung trên LAN. "
+                    "Tài khoản chưa được duyệt sẽ tự đưa vào hàng '⏳ Chờ duyệt', tài khoản bị khóa hoặc mở sai PC cấp phép sẽ hiện thông báo và chặn toàn bộ giao diện in."
+                ),
+            },
+            {
+                "num": 2,
+                "color": "#F59E0B",
+                "title": "Mở Menu '🛡️ Quản trị (Kanban)' & Thiết lập mã PIN trạm Admin",
+                "detail": (
+                    "Chỉ xuất hiện trên 2 máy quản trị: PC0575 (👑 Super Admin KTCT — quản toàn hệ thống) và PC1097 (🛡️ Semi Admin CTLK — quản riêng nhân sự CTLK). "
+                    "Lần đầu mở cần tạo PIN 4–12 chữ số (không dùng PIN mặc định; sai 3 lần tự khóa 5 phút)."
+                ),
+            },
+            {
+                "num": 3,
+                "color": "#10B981",
+                "title": "Thêm / Duyệt nhân sự, Tra cứu AD & Cấp quyền Nhập tay ngoài 5000PJ",
+                "detail": (
+                    "Bấm '➕ Thêm nhân sự', nhập Tài khoản Windows rồi bấm '🔎 Tra cứu tên AD từ Windows' để điền tự động; "
+                    "nhập Tên tiếng Việt, Email, PC cấp phép (* = mọi PC), chọn Bộ phận (KTCT/CTLK), tích quyền 'Được phép in tem', "
+                    "'Cho phép tự nhập tay (Khi không có 5000PJ)', 'Sửa Layout' rồi bấm '✅ Duyệt' ngay trên thẻ Kanban."
+                ),
+            },
+            {
+                "num": 4,
+                "color": "#EF4444",
+                "title": "Chuyển chế độ '🗂️ Kanban / 📋 Bảng chi tiết' & Xem '🩺 Nhật ký Bảo mật'",
+                "detail": (
+                    "Theo dõi số lượng tem đã in (SL tem), thời gian dùng cuối của từng user, đồng bộ 2 chiều LAN ngay khi mạng thông "
+                    "và kiểm tra mọi lịch sử cấp/khóa quyền trong tab Nhật ký Truy cập."
+                ),
+            },
+        ],
+        "tips": [
+            "PC1097 thuộc quyền Semi Admin chỉ nhìn thấy và chỉnh sửa nhân sự của bộ phận CTLK; không xem hoặc sửa được user của KTCT hay tab Vé Cải tiến của PC0575.",
+            "Nếu trạm PC1097 quên mật khẩu PIN Kanban, quản trị viên PC0575 có thể bấm nút '🔓 Reset PIN PC1097' trên thanh công cụ để cấp phép đặt lại PIN mới.",
+        ],
+    },
+    {
+        "id": "ch07",
+        "short_title": "7. Gửi Đề xuất Cải tiến (Kaizen)",
+        "title": "Gửi Đề xuất Cải tiến từ Line, Phát vé PC0575 & Luồng Thư Hỏi đáp Re:",
+        "summary": (
+            "Giúp người vận hành ngoài line báo lỗi hoặc đề xuất cải tiến ngay trong phần mềm kèm nhiều hình ảnh mô tả, "
+            "tự động phát vé về Kanban PC0575 và dựng sẵn email hỏi đáp theo đúng luồng trao đổi."
+        ),
+        "image_filename": "ch07_kaizen_feedback.png",
+        "target_tab_index": 5,
+        "steps": [
+            {
+                "num": 1,
+                "color": "#2563EB",
+                "title": "Chuyển sang tab '💡 Đề xuất Cải tiến' & Nhập Email người gửi",
+                "detail": (
+                    "Nhập đầy đủ 'Email của bạn (*)' (dùng để nhận thư phản hồi hoặc câu hỏi làm rõ từ Kỹ thuật chế tạo). "
+                    "Ô 'Gửi tới (To)' mặc định trỏ tới vinh.bd@dtvn.kyocera.com; chọn Bộ phận, Hạng mục và gõ Tiêu đề ngắn gọn."
+                ),
+            },
+            {
+                "num": 2,
+                "color": "#10B981",
+                "title": "Mô tả rõ Hiện trạng + Đề xuất & Đính kèm / Chụp / Dán ảnh minh họa",
+                "detail": (
+                    "Điền rõ mục '1. Mô tả Hiện trạng thực tế' và '2. Đề xuất cải tiến mong muốn'. "
+                    "Có thể bấm '🖼️ Chọn ảnh...', '📸 Chụp cửa sổ App' hoặc nhấn PrintScreen / Win+Shift+S rồi bấm '📋 Dán ảnh Clipboard' (tối đa 6 ảnh)."
+                ),
+            },
+            {
+                "num": 3,
+                "color": "#F59E0B",
+                "title": "Bấm '🔎 Kiểm tra độ rõ ràng' -> '🚀 Gửi Đề xuất & Phát vé PC0575'",
+                "detail": (
+                    "AI tự chấm điểm độ rõ ràng (khuyến khích bổ sung thêm chi tiết nếu còn mơ hồ). Khi bấm Gửi, vé được lưu lên hàng đợi LAN, "
+                    "phát trực tiếp sang hộp thư/Kanban PC0575 và tự mở sẵn bản nháp Outlook (hoặc file .eml) đính kèm ảnh để bạn nhấn Send."
+                ),
+            },
+            {
+                "num": 4,
+                "color": "#EF4444",
+                "title": "Theo dõi danh sách vé & Trả lời theo luồng Email 'Re: [PM-InTem][KAIZEN-...]'",
+                "detail": (
+                    "Khung bên phải cập nhật trạng thái (Mới tiếp nhận / Chờ làm rõ / Đang xử lý / Hoàn thành). "
+                    "Nếu mô tả khó hiểu, PC0575 sẽ nhận cảnh báo và dựng sẵn thư hỏi làm rõ ngay trong cùng luồng Subject để người gửi phản hồi thuận tiện."
+                ),
+            },
+        ],
+        "tips": [
+            "Nên đính kèm ít nhất 1 ảnh chụp màn hình hoặc ảnh chụp tem thực tế bị lỗi giúp KTCT (PC0575) tái hiện nhanh gấp nhiều lần.",
+            "Trường hợp không thể mô tả hết ngay lúc gửi, bạn vẫn có thể bấm YES để gửi ở trạng thái 'Chờ làm rõ' và trao đổi tiếp qua luồng email tự động tạo sẵn.",
+        ],
+    },
+    {
+        "id": "ch08",
+        "short_title": "8. Sự cố & Delta Auto-Update",
+        "title": "Xử lý sự cố LAN/CSV, Nhật ký Error Log & Cập nhật Delta Auto-Update",
+        "summary": (
+            "Cách xử lý nhanh khi mất mạng LAN, nạp lại CSV 5000PJ, theo dõi log lỗi và sử dụng cơ chế "
+            "Delta Auto-Update (chỉ tải phần thay đổi siêu nhẹ, kiểm chứng SHA-256, tự fallback an toàn)."
+        ),
+        "image_filename": "ch08_troubleshooting_delta.png",
+        "target_tab_index": 0,
+        "steps": [
+            {
+                "num": 1,
+                "color": "#10B981",
+                "title": "Quan sát đèn LAN DB & Dùng nút khóa 🔓/🔒 cạnh ô PO khi cần",
+                "detail": (
+                    "• Đèn Xanh ('🟢 LAN DB Đã kết nối'): Tự đồng bộ lịch sử chống trùng và tự sinh PO.\n"
+                    "• Đèn Đỏ ('🔴 Mất kết nối'): Ổ mạng LAN tạm gián đoạn; bấm 🔓 cạnh ô PO (chuyển thành 🔒 PO nhập tay) nếu Quản lý cấp số PO chỉ định."
+                ),
+            },
+            {
+                "num": 2,
+                "color": "#F59E0B",
+                "title": "Nạp lại CSV (🔄 / 📁) & Theo dõi tệp chẩn đoán error_log",
+                "detail": (
+                    "Khi file CSV trong 5000PJ\\Inspection_data vừa thay đổi hoặc đổi thư mục, bấm 🔄 (tải lại) hoặc 📁 (chọn thư mục). "
+                    "Mọi thao tác/lỗi được ghi tự động theo từng ngày (error_log_YYYY-MM-DD.log) và tự dọn file cũ nhất khi vượt 500 MB."
+                ),
+            },
+            {
+                "num": 3,
+                "color": "#2563EB",
+                "title": "Kiểm tra & Cài đặt bản mới bằng Delta Auto-Update (Từ v0.1.19+)",
+                "detail": (
+                    "Khi mở app hoặc bấm nút 'Kiểm tra bản cập nhật', phần mềm đọc latest.delta.json tại \\\\fstvn01\\...\\release_update. "
+                    "Các file không đổi trên máy trạm được xác thực SHA-256 và tái sử dụng 100% tại chỗ — chỉ tải các blob .zlib của những file thay đổi "
+                    "(vài chục KB–vài MB thay vì cả gói 70–150 MB), rồi tự động dọn bản cũ chỉ giữ 2 bản gần nhất."
+                ),
+            },
+            {
+                "num": 4,
+                "color": "#EF4444",
+                "title": "Cài mới lần đầu & Cơ chế tự động chuyển gói dự phòng (Fallback)",
+                "detail": (
+                    "• Nếu thư mục CAS trên LAN thiếu blob hoặc lỗi kiểm chứng hash, phần mềm tự động chuyển sang tải gói đầy đủ .phieuupdate mà không báo lỗi gián đoạn.\n"
+                    "• Máy trạm cài mới lần đầu bằng InPhieuHienVat_Setup_x.y.z.exe đều nhận cấu trúc thư mục Launcher chuẩn để dùng Delta Update cho các lần nâng cấp sau."
+                ),
+            },
+        ],
+        "tips": [
+            "Nhấn phím tắt F1 hoặc bấm nút '💡 Hướng dẫn' trên góc phải bất cứ lúc nào để mở lại Cẩm nang 8 chuyên đề này.",
+            "Trong cửa sổ Hướng dẫn, bấm '🌐 Mở bản Web (HTML) phóng to' để xem trên trình duyệt hoặc '📄 Mở / In bản PDF (A4)' để in ra giấy dán tại bàn line.",
         ],
     },
 ]

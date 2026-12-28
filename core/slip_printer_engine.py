@@ -50,20 +50,169 @@ def validate_code39_text(raw_code: str) -> str:
         )
     return code_text
 
-# Exact outer black border of EDI slip: width = 273.12 pt, height = 276.24 pt.
+# Exact outer black border of compacted EDI slip: width = 273.12 pt (96.35 mm), height = 255.12 pt (90.00 mm).
 # 100% Original Scale (No shrinking).
-EDI_TEMPLATE_CROP = fitz.Rect(563.64, 3.96, 836.76, 280.20)
-EDI_LABEL_WIDTH = 273.12  # Giữ nguyên kích thước 100% tỷ lệ gốc (không co tỉ lệ)
-EDI_LABEL_HEIGHT = 276.24
+PT_PER_MM = 72.0 / 25.4
+TEMPLATE_LAYOUT_VERSION = 2
 
-# Default A4 6-Slip Layout (2 columns x 3 rows) with maximized clearance gap (margin = 0)
+EDI_TEMPLATE_CROP = fitz.Rect(563.64, 3.96, 836.76, 259.08)
+EDI_LABEL_WIDTH = 273.12   # 96.35 mm — giữ nguyên tỷ lệ 100% không co
+EDI_LABEL_HEIGHT = 255.12  # 90.00 mm — thu gọn vùng trống đáy tem để giãn khe dao cắt A4
+
+# Default A4 6-Slip Layout (2 columns x 3 rows) with generous guillotine cutting margins
 EDI_COLUMNS = 2
 EDI_ROWS = 3
 EDI_PER_A4_PAGE = EDI_COLUMNS * EDI_ROWS
-EDI_COLUMN_GAP = 49.035  # 17.30 mm khe hở giữa 2 cột (tối đa hóa khi lề trái/phải = 0 mm cho dao cắt lớn)
-EDI_ROW_GAP = 6.584      # 2.32 mm khe hở giữa các hàng (tối đa hóa chiều dọc thừa của A4 khi lề trên/dưới = 0 mm)
-EDI_LEFT_MARGIN = 0.0    # Lề trái = 0 mm, đường cắt dọc giữa đúng trục đối xứng X = 297.64 pt
-EDI_TOP_MARGIN = 0.0     # Lề trên = 0 mm, lề dưới = 0 mm
+EDI_COLUMN_GAP = 22.674    # 8.00 mm khe hở giữa 2 cột (4.00 mm mỗi bên đường cắt dọc)
+EDI_ROW_GAP = 24.092       # 8.50 mm khe hở giữa các hàng (4.25 mm mỗi bên đường cắt ngang)
+EDI_LEFT_MARGIN = 13.181   # 4.65 mm lề trái/phải cân đối A4
+EDI_TOP_MARGIN = 14.173    # 5.00 mm lề trên/dưới cân đối A4
+
+A4_PAGE_LAYOUT_PRESETS: dict[str, dict[str, Any]] = {
+    "balanced_cut": {
+        "label": "Cân bằng dao cắt bàn (Khe hàng 8.5 mm · Cột 8.0 mm)",
+        "a4_top_margin_mm": 5.0,
+        "a4_row_gap_mm": 8.5,
+        "a4_left_margin_mm": 4.65,
+        "a4_column_gap_mm": 8.0,
+    },
+    "max_row_gap": {
+        "label": "Khe hàng tối đa 10.0 mm (Lề trên 3.5 mm · Cột 8.0 mm)",
+        "a4_top_margin_mm": 3.5,
+        "a4_row_gap_mm": 10.0,
+        "a4_left_margin_mm": 4.65,
+        "a4_column_gap_mm": 8.0,
+    },
+    "wide_col_gap": {
+        "label": "Khe cột rộng 17.3 mm (Lề trái 0 mm · Khe hàng 8.5 mm)",
+        "a4_top_margin_mm": 5.0,
+        "a4_row_gap_mm": 8.5,
+        "a4_left_margin_mm": 0.0,
+        "a4_column_gap_mm": 17.3,
+    },
+}
+
+LETTER_PAGE_LAYOUT_PRESETS: dict[str, dict[str, Any]] = {
+    "balanced_cut": {
+        "label": "Cân bằng cắt giữa tờ (Khe hàng 20.0 mm · Cột 13.0 mm)",
+        "letter_top_margin_mm": 39.7,
+        "letter_row_gap_mm": 20.0,
+        "letter_left_margin_mm": 5.1,
+        "letter_column_gap_mm": 13.0,
+    },
+    "wide_gaps": {
+        "label": "Khe cực rộng (Khe hàng 30.0 mm · Cột 14.0 mm)",
+        "letter_top_margin_mm": 34.7,
+        "letter_row_gap_mm": 30.0,
+        "letter_left_margin_mm": 4.6,
+        "letter_column_gap_mm": 14.0,
+    },
+    "wide_col_gap": {
+        "label": "Khe cột tối đa 23.2 mm (Lề trái 0 mm · Khe hàng 20.0 mm)",
+        "letter_top_margin_mm": 39.7,
+        "letter_row_gap_mm": 20.0,
+        "letter_left_margin_mm": 0.0,
+        "letter_column_gap_mm": 23.2,
+    },
+    "top_aligned_cut": {
+        "label": "Sát mép trên 8.0 mm (Khe hàng 20.0 mm · Cột 13.0 mm)",
+        "letter_top_margin_mm": 8.0,
+        "letter_row_gap_mm": 20.0,
+        "letter_left_margin_mm": 5.1,
+        "letter_column_gap_mm": 13.0,
+    },
+}
+
+
+def _validate_grid_page_layout(
+    page_layout: dict[str, Any],
+    *,
+    paper_name: str,
+    page_width_pt: float,
+    page_height_pt: float,
+    columns: int,
+    rows: int,
+    key_prefix: str,
+    defaults: dict[str, float],
+) -> dict[str, float]:
+    """Validate grid margins and cutting gaps (mm) against printable paper dimensions."""
+    page_width_mm = page_width_pt / PT_PER_MM
+    page_height_mm = page_height_pt / PT_PER_MM
+    label_w_mm = EDI_LABEL_WIDTH / PT_PER_MM
+    label_h_mm = EDI_LABEL_HEIGHT / PT_PER_MM
+
+    top_key = f"{key_prefix}_top_margin_mm"
+    row_gap_key = f"{key_prefix}_row_gap_mm"
+    left_key = f"{key_prefix}_left_margin_mm"
+    col_gap_key = f"{key_prefix}_column_gap_mm"
+
+    try:
+        top_mm = round(float(page_layout.get(top_key, defaults[top_key])), 3)
+        row_gap_mm = round(float(page_layout.get(row_gap_key, defaults[row_gap_key])), 3)
+        left_mm = round(float(page_layout.get(left_key, defaults[left_key])), 3)
+        col_gap_mm = round(float(page_layout.get(col_gap_key, defaults[col_gap_key])), 3)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Thông số lề / khe cắt phải là số hợp lệ (mm).") from exc
+
+    if min(top_mm, row_gap_mm, left_mm, col_gap_mm) < 0:
+        raise ValueError("Lề và khe dao cắt không được nhỏ hơn 0 mm.")
+
+    used_w_mm = left_mm + columns * label_w_mm + max(0, columns - 1) * col_gap_mm
+    used_h_mm = top_mm + rows * label_h_mm + max(0, rows - 1) * row_gap_mm
+    right_mm = round(page_width_mm - used_w_mm, 2)
+    bottom_mm = round(page_height_mm - used_h_mm, 2)
+
+    if right_mm < -0.05:
+        max_col_extra = page_width_mm - columns * label_w_mm
+        raise ValueError(
+            f"Tổng chiều ngang ({used_w_mm:.2f} mm) vượt khổ giấy {paper_name} ({page_width_mm:.2f} mm). "
+            f"Hãy giảm Lề trái + Khe cột xuống <= {max_col_extra:.2f} mm."
+        )
+    if bottom_mm < -0.05:
+        max_row_extra = page_height_mm - rows * label_h_mm
+        gap_count = max(1, rows - 1)
+        gap_hint = f"{gap_count} × Khe hàng" if gap_count > 1 else "Khe hàng"
+        raise ValueError(
+            f"Tổng chiều dọc ({used_h_mm:.2f} mm) vượt khổ giấy {paper_name} ({page_height_mm:.2f} mm). "
+            f"Hãy giảm Lề trên + {gap_hint} xuống <= {max_row_extra:.2f} mm."
+        )
+
+    return {
+        top_key: top_mm,
+        row_gap_key: row_gap_mm,
+        left_key: left_mm,
+        col_gap_key: col_gap_mm,
+        f"{key_prefix}_right_margin_mm": max(0.0, right_mm),
+        f"{key_prefix}_bottom_margin_mm": max(0.0, bottom_mm),
+    }
+
+
+def validate_a4_page_layout(page_layout: dict[str, Any]) -> dict[str, float]:
+    """Validate custom/preset A4 (210 x 297 mm, 2x3) cutting gaps and margins."""
+    return _validate_grid_page_layout(
+        page_layout,
+        paper_name="A4",
+        page_width_pt=A4[0],
+        page_height_pt=A4[1],
+        columns=EDI_COLUMNS,
+        rows=EDI_ROWS,
+        key_prefix="a4",
+        defaults=A4_PAGE_LAYOUT_PRESETS["balanced_cut"],
+    )
+
+
+def validate_letter_page_layout(page_layout: dict[str, Any]) -> dict[str, float]:
+    """Validate custom/preset Letter (215.9 x 279.4 mm, 2x2) cutting gaps and margins."""
+    return _validate_grid_page_layout(
+        page_layout,
+        paper_name="Letter",
+        page_width_pt=letter[0],
+        page_height_pt=letter[1],
+        columns=2,
+        rows=2,
+        key_prefix="letter",
+        defaults=LETTER_PAGE_LAYOUT_PRESETS["balanced_cut"],
+    )
 
 
 @dataclass(frozen=True)
@@ -84,15 +233,23 @@ class PaperLayout:
     draw_cut_guides: bool = True
 
 
-def get_paper_layout(paper_size: str = "A4") -> PaperLayout:
-    """Resolve 100% unscaled paper layout for A4 (6 slips) or Letter (4 slips).
+def get_paper_layout(
+    paper_size: str = "A4",
+    layout_config: dict[str, Any] | None = None,
+) -> PaperLayout:
+    """Resolve 100% unscaled paper layout for A4 (6 slips) or Letter (4 slips)."""
+    page_cfg = (layout_config or {}).get("page_layout") if isinstance(layout_config, dict) else None
+    draw_guides = bool(page_cfg.get("draw_cut_guides", True)) if isinstance(page_cfg, dict) else True
 
-    - A4 (210 x 297 mm): 2 cols x 3 rows = 6 slips/page. 5.0 mm column gap down X=297.64 pt.
-    - Letter (215.9 x 279.4 mm): 2 cols x 2 rows = 4 slips/page. 5.0 mm gap both horizontally
-      and vertically, centered down X=306.0 pt and Y=396.0 pt.
-    """
     norm = str(paper_size or "").strip().lower()
     if norm in ("letter", "us-letter", "usletter"):
+        letter_cfg = page_cfg if isinstance(page_cfg, dict) else LETTER_PAGE_LAYOUT_PRESETS["balanced_cut"]
+        validated_letter = validate_letter_page_layout(letter_cfg)
+        left_pt = round(validated_letter["letter_left_margin_mm"] * PT_PER_MM, 3)
+        top_pt = round(validated_letter["letter_top_margin_mm"] * PT_PER_MM, 3)
+        col_gap_pt = round(validated_letter["letter_column_gap_mm"] * PT_PER_MM, 3)
+        row_gap_pt = round(validated_letter["letter_row_gap_mm"] * PT_PER_MM, 3)
+        letter_midline_x = round(left_pt + EDI_LABEL_WIDTH + col_gap_pt / 2.0, 3)
         return PaperLayout(
             name="Letter",
             page_width=letter[0],
@@ -102,13 +259,37 @@ def get_paper_layout(paper_size: str = "A4") -> PaperLayout:
             per_page=4,
             label_width=EDI_LABEL_WIDTH,
             label_height=EDI_LABEL_HEIGHT,
-            left_margin=25.795,
-            top_margin=112.675,
-            column_gap=14.17,
-            row_gap=14.17,
-            midline_x=306.00,
-            draw_cut_guides=True,
+            left_margin=left_pt,
+            top_margin=top_pt,
+            column_gap=col_gap_pt,
+            row_gap=row_gap_pt,
+            midline_x=letter_midline_x,
+            draw_cut_guides=draw_guides,
         )
+
+    if isinstance(page_cfg, dict):
+        validated = validate_a4_page_layout(page_cfg)
+        top_mm = validated["a4_top_margin_mm"]
+        row_gap_mm = validated["a4_row_gap_mm"]
+        left_mm = validated["a4_left_margin_mm"]
+        col_gap_mm = validated["a4_column_gap_mm"]
+        if (top_mm, row_gap_mm, left_mm, col_gap_mm) == (5.0, 8.5, 4.65, 8.0):
+            left_pt = EDI_LEFT_MARGIN
+            top_pt = EDI_TOP_MARGIN
+            col_gap_pt = EDI_COLUMN_GAP
+            row_gap_pt = EDI_ROW_GAP
+        else:
+            left_pt = round(left_mm * PT_PER_MM, 3)
+            top_pt = round(top_mm * PT_PER_MM, 3)
+            col_gap_pt = round(col_gap_mm * PT_PER_MM, 3)
+            row_gap_pt = round(row_gap_mm * PT_PER_MM, 3)
+    else:
+        left_pt = EDI_LEFT_MARGIN
+        top_pt = EDI_TOP_MARGIN
+        col_gap_pt = EDI_COLUMN_GAP
+        row_gap_pt = EDI_ROW_GAP
+
+    midline_x = round(left_pt + EDI_LABEL_WIDTH + col_gap_pt / 2.0, 3)
     return PaperLayout(
         name="A4",
         page_width=A4[0],
@@ -118,22 +299,23 @@ def get_paper_layout(paper_size: str = "A4") -> PaperLayout:
         per_page=6,
         label_width=EDI_LABEL_WIDTH,
         label_height=EDI_LABEL_HEIGHT,
-        left_margin=EDI_LEFT_MARGIN,
-        top_margin=EDI_TOP_MARGIN,
-        column_gap=EDI_COLUMN_GAP,
-        row_gap=EDI_ROW_GAP,
-        midline_x=297.64,
-        draw_cut_guides=True,
+        left_margin=left_pt,
+        top_margin=top_pt,
+        column_gap=col_gap_pt,
+        row_gap=row_gap_pt,
+        midline_x=midline_x,
+        draw_cut_guides=draw_guides,
     )
 
 
 def _draw_cut_guides(output_page: fitz.Page, layout: PaperLayout) -> None:
     """Draw subtle dashed cutting guidelines down gap centers for guillotine cutter alignment."""
     cut_color = (0.75, 0.75, 0.75)  # Light subtle gray
-    # Vertical cut guide line down center of column gap (X = midline_x)
+    # Vertical cut guide line down center of column gap
+    mid_x = layout.left_margin + layout.label_width + layout.column_gap / 2.0
     output_page.draw_line(
-        fitz.Point(layout.midline_x, 0),
-        fitz.Point(layout.midline_x, layout.page_height),
+        fitz.Point(mid_x, 0),
+        fitz.Point(mid_x, layout.page_height),
         color=cut_color,
         width=0.5,
         dashes="[2 2] 0",
@@ -183,14 +365,14 @@ DEFAULT_LAYOUT_CONFIG: dict[str, Any] = {
     "font": {"name": "Helvetica", "size": 10},
     "qr_positions": {
         "qr_122": {"label": "QR 122 ký tự", "x": 200, "y": 150, "width": 100, "height": 100},
-        "qr_full": {"label": "QR đầy đủ", "x": 710, "y": 270, "width": 100, "height": 100},
+        "qr_full": {"label": "QR đầy đủ", "x": 710, "y": 256, "width": 100, "height": 100},
     },
     "barcode_positions": {
         "barcode_item_code": {
             "label": "Mã vạch 1D linh kiện (Code 39)",
             "field": "item_code",
             "x": 711,
-            "y": 162,
+            "y": 152,
             "width": 0.65,
             "height": 28.0,
             "barWidth": 0.65,
@@ -220,7 +402,7 @@ DEFAULT_LAYOUT_CONFIG: dict[str, Any] = {
         {"id": "qty_right_1", "label": "SL phải 1", "field": "carton_qty", "x": 670, "y": 100},
         {"id": "qty_right_2", "label": "SL phải 2", "field": "total_qty", "x": 750, "y": 100},
         {"id": "lot_right_1", "label": "Lot phải 1", "field": "lot", "x": 610, "y": 150},
-        {"id": "cav_right_1", "label": "CAV No. phải 1", "field": "cav_no", "x": 684, "y": 258},
+        {"id": "cav_right_1", "label": "CAV No. phải 1", "field": "cav_no", "x": 684, "y": 249},
         {"id": "po_bottom", "label": "PO dưới", "field": "po", "x": 380, "y": 380},
         {"id": "po_detail_bottom", "label": "PO chi tiết dưới", "field": "po_detail", "x": 440, "y": 380},
         {"id": "po_sub_bottom", "label": "PO phụ dưới", "field": "po_sub", "x": 480, "y": 380},
@@ -229,6 +411,20 @@ DEFAULT_LAYOUT_CONFIG: dict[str, Any] = {
         {"id": "item_name_bottom", "label": "Tên hàng dưới", "field": "item_name", "x": 190, "y": 410},
         {"id": "qty_bottom", "label": "SL dưới", "field": "qty", "x": 400, "y": 410},
     ],
+    "template_layout_version": TEMPLATE_LAYOUT_VERSION,
+    "page_layout": {
+        "a4_preset": "balanced_cut",
+        "a4_top_margin_mm": 5.0,
+        "a4_row_gap_mm": 8.5,
+        "a4_left_margin_mm": 4.65,
+        "a4_column_gap_mm": 8.0,
+        "letter_preset": "balanced_cut",
+        "letter_top_margin_mm": 39.7,
+        "letter_row_gap_mm": 20.0,
+        "letter_left_margin_mm": 5.1,
+        "letter_column_gap_mm": 13.0,
+        "draw_cut_guides": True,
+    },
     "options": {
         "hide_total_qty_on_slip": True,
         "hide_package_qty_box": True,
@@ -468,11 +664,42 @@ def ensure_layout_config_file(config_path: str | Path) -> Path:
     return path
 
 
+def _migrate_v1_layout_if_needed(data: dict[str, Any]) -> bool:
+    """Upgrade legacy v1 slip coordinates to compacted 90 mm v2 template coordinates."""
+    try:
+        current_ver = int(data.get("template_layout_version", 1) or 1)
+    except (TypeError, ValueError):
+        current_ver = 1
+    if current_ver >= TEMPLATE_LAYOUT_VERSION:
+        return False
+
+    qr_pos = data.get("qr_positions")
+    if isinstance(qr_pos, dict) and isinstance(qr_pos.get("qr_full"), dict):
+        qr_full = qr_pos["qr_full"]
+        if qr_full.get("y") == 270 or (isinstance(qr_full.get("y"), (int, float)) and qr_full["y"] > 259):
+            qr_full["y"] = 256
+
+    bc_pos = data.get("barcode_positions")
+    if isinstance(bc_pos, dict) and isinstance(bc_pos.get("barcode_item_code"), dict):
+        bc_item = bc_pos["barcode_item_code"]
+        if bc_item.get("y") == 162:
+            bc_item["y"] = 152
+
+    text_pos = data.get("text_positions")
+    if isinstance(text_pos, list):
+        for item in text_pos:
+            if isinstance(item, dict) and item.get("id") == "cav_right_1" and item.get("y") == 258:
+                item["y"] = 249
+
+    data["template_layout_version"] = TEMPLATE_LAYOUT_VERSION
+    return True
+
+
 def load_layout_config(config_path: str | Path) -> dict[str, Any]:
     path = ensure_layout_config_file(config_path)
     data = json.loads(path.read_text(encoding="utf-8"))
     default_cfg = get_default_layout_config()
-    dirty = False
+    dirty = _migrate_v1_layout_if_needed(data)
     for k, v in default_cfg.items():
         if k not in data:
             data[k] = deepcopy(v)
@@ -614,7 +841,7 @@ def format_string_part(item_code: object, rev_value: object) -> str:
 
 def format_string_lot(lot_value: object) -> str:
     combined_string = _string_value(lot_value)
-    return f"{combined_string:<26}"[:26]
+    return f"{combined_string:<25}"[:25]
 
 
 def format_string_po(po: object, po_detail: object, po_sub: object) -> str:
@@ -638,8 +865,8 @@ def build_qr_payload(record: SlipRecord) -> str:
     - 12 chars: Total Qty (fixed-point 9.3: value * 1000, 12 digits zero-padded)
     - 25 chars: Item code & Rev (padded to 25)
     - 12 chars: Carton Qty (fixed-point 9.3: value * 1000, 12 digits zero-padded)
-    - 26 chars: Lot (padded to 26)
-    - 24 chars: Space (24)
+    - 25 chars: Lot (padded to 25, matching Opcenter/DummySlip MANUFACTUAL_LOT)
+    - 25 chars: Space (25)
     - 7 chars: Box (001/003)
     Prefix: 122 chars. Total: 129 chars.
     """
@@ -649,12 +876,12 @@ def build_qr_payload(record: SlipRecord) -> str:
     formatted_part = format_string_part(record.item_code, record.rev)
     formatted_carton_qty = format_string_qty(record.carton_qty)
     formatted_lot = format_string_lot(record.lot)
-    space_24 = " " * 24
+    space_25 = " " * 25
     formatted_box = format_string_box(record.box)
 
     return (
         f"{po_field}{space_4}{formatted_total_qty}{formatted_part}"
-        f"{formatted_carton_qty}{formatted_lot}{space_24}{formatted_box}"
+        f"{formatted_carton_qty}{formatted_lot}{space_25}{formatted_box}"
     )
 
 
@@ -721,15 +948,15 @@ def parse_qr_payload(payload: str) -> QRParsedData:
     carton_segment = clean_payload[60:72]
     raw_carton_qty = _parse_scaled_qty(carton_segment)
 
-    # Lot at 72..98 (26 chars)
-    lot_segment = clean_payload[72:98].strip()
+    # Lot at 72..97 (25 chars, matching Opcenter/DummySlip MANUFACTUAL_LOT)
+    lot_segment = clean_payload[72:97].strip()
     lot = lot_segment if lot_segment else ""
 
     # Box at 122.. (remaining chars, e.g. 7 chars)
     box_segment = clean_payload[122:].strip()
     if not box_segment:
         # Check if box is placed in trailing space region (e.g. 122-char legacy with shorter space padding before box)
-        trailer = clean_payload[98:].strip()
+        trailer = clean_payload[97:].strip()
         if trailer:
             match = re.search(r"(\d{1,3}/\d{1,3})", trailer)
             if match:
@@ -1147,7 +1374,7 @@ def _draw_cav_text_in_box(
         return
 
     max_box_width = 44.0   # Usable inner width inside the 48.24 pt CAV No. column
-    max_box_height = 33.0  # Usable inner height inside the 38.25 pt CAV No. value cell
+    max_box_height = 20.5  # Usable inner height inside the compacted 23.25 pt CAV No. value cell
 
     chosen_size = float(base_font_size)
     chosen_lines = [clean_text]
@@ -1171,10 +1398,9 @@ def _draw_cav_text_in_box(
             pdf_canvas.drawCentredString(item_x, page_height - item_y, chosen_lines[0])
         else:
             line_h = chosen_size * 1.15
-            # Center multi-line block around the vertical middle of the CAV cell
+            # Center multi-line block around vertical middle of compacted CAV cell
             total_span = (len(chosen_lines) - 1) * line_h
-            # Default item_y=258 is near vertical middle; shift slightly so baseline block is centered
-            center_baseline_y = item_y + 3.0
+            center_baseline_y = item_y + 0.5
             start_y = center_baseline_y - (total_span / 2.0)
             for idx, line_str in enumerate(chosen_lines):
                 y_pos = start_y + idx * line_h
@@ -1282,7 +1508,49 @@ def _draw_record_page(pdf_canvas: canvas.Canvas, record: SlipRecord, layout_conf
             continue
 
         text = values.get(item["field"], "")
-        pdf_canvas.drawString(item["x"], height - item["y"], text)
+        field_name = item.get("field", "")
+        is_bold = item.get("bold")
+        if is_bold is None:
+            is_bold = field_name in ("item_code", "item_name")
+
+        if is_bold:
+            base_name = str(font["name"] or "Helvetica")
+            bold_font = base_name if base_name.endswith("Bold") else (
+                "Helvetica-Bold" if base_name.startswith("Helvetica") else base_name
+            )
+            target_size = float(font["size"]) + (1.0 if field_name in ("item_code", "item_name") else 0.0)
+            max_w: float | None = None
+            if field_name == "item_name":
+                if str(item_id).startswith("item_name_right") or float(item["x"]) >= EDI_TEMPLATE_CROP.x0:
+                    max_w = max(40.0, 832.0 - float(item["x"]))
+                elif float(item["x"]) < EDI_TEMPLATE_CROP.x0:
+                    max_w = max(40.0, EDI_TEMPLATE_CROP.x0 - 8.0 - float(item["x"]))
+            elif field_name == "item_code" and str(item_id).startswith("item_code_right"):
+                max_w = max(40.0, 666.0 - float(item["x"]))
+
+            if max_w is not None:
+                for candidate_sz in (target_size, 10.5, 10.0, 9.5, 9.0, 8.5, 8.0, 7.5, 7.0):
+                    if candidate_sz <= target_size and pdf_canvas.stringWidth(text, bold_font, candidate_sz) <= max_w:
+                        target_size = candidate_sz
+                        break
+                    target_size = candidate_sz
+                pdf_canvas.setFont(bold_font, target_size)
+                actual_w = pdf_canvas.stringWidth(text, bold_font, target_size)
+                if actual_w > max_w and actual_w > 0:
+                    x_scale = max_w / actual_w
+                    pdf_canvas.saveState()
+                    pdf_canvas.translate(float(item["x"]), height - float(item["y"]))
+                    pdf_canvas.scale(x_scale, 1.0)
+                    pdf_canvas.drawString(0, 0, text)
+                    pdf_canvas.restoreState()
+                else:
+                    pdf_canvas.drawString(item["x"], height - item["y"], text)
+            else:
+                pdf_canvas.setFont(bold_font, target_size)
+                pdf_canvas.drawString(item["x"], height - item["y"], text)
+            pdf_canvas.setFont(font["name"], font["size"])
+        else:
+            pdf_canvas.drawString(item["x"], height - item["y"], text)
     pdf_canvas.showPage()
 
 
@@ -1305,9 +1573,13 @@ def _merge_overlay_with_template_pages(overlay_pdf_stream: BytesIO, template_pdf
     return output_buffer.getvalue()
 
 
-def _compose_edi_labels_on_a4(merged_label_pdf_bytes: bytes, paper_size: str = "A4") -> bytes:
+def _compose_edi_labels_on_a4(
+    merged_label_pdf_bytes: bytes,
+    paper_size: str = "A4",
+    layout_config: dict[str, Any] | None = None,
+) -> bytes:
     """Crop one EDI label per record and place labels on A4 (2x3=6) or Letter (2x2=4) at 100% scale."""
-    layout = get_paper_layout(paper_size)
+    layout = get_paper_layout(paper_size, layout_config=layout_config)
     source = fitz.open(stream=merged_label_pdf_bytes, filetype="pdf")
     output = fitz.open()
     try:
@@ -1339,11 +1611,15 @@ def _compose_edi_labels_on_a4(merged_label_pdf_bytes: bytes, paper_size: str = "
 _compose_edi_labels_on_page = _compose_edi_labels_on_a4
 
 
-def calculate_a4_page_count(record_count: int, paper_size: str = "A4") -> int:
+def calculate_a4_page_count(
+    record_count: int,
+    paper_size: str = "A4",
+    layout_config: dict[str, Any] | None = None,
+) -> int:
     """Calculate the number of pages required for record_count slips (A4: 6/page, Letter: 4/page)."""
     if record_count <= 0:
         return 0
-    layout = get_paper_layout(paper_size)
+    layout = get_paper_layout(paper_size, layout_config=layout_config)
     return (record_count + layout.per_page - 1) // layout.per_page
 
 
@@ -1354,9 +1630,10 @@ def merge_overlay_with_template_bytes(
     overlay_pdf_stream: BytesIO,
     template_pdf_path: str | Path,
     paper_size: str = "A4",
+    layout_config: dict[str, Any] | None = None,
 ) -> bytes:
     merged_labels = _merge_overlay_with_template_pages(overlay_pdf_stream, template_pdf_path)
-    return _compose_edi_labels_on_a4(merged_labels, paper_size=paper_size)
+    return _compose_edi_labels_on_a4(merged_labels, paper_size=paper_size, layout_config=layout_config)
 
 # Đã thay thế merge_overlay_with_template bằng logic chia lô (batching) trong generate_pdf_from_records.
 
@@ -1372,16 +1649,40 @@ def generate_preview_image(
     """Render a preview of the printed EDI label for one record.
 
     By default only the actual EDI label region (EDI_TEMPLATE_CROP — the exact
-    rectangle that gets cropped and tiled 4-per-A4 by the print pipeline) is
+    rectangle that gets cropped and tiled per-A4/Letter by the print pipeline) is
     rendered, so the preview shows readable label content instead of a tiny
     label floating on a full A4 page. Pass ``clip=None`` to render the full page.
     """
     overlay_buffer = create_overlay_pdf([record.with_payload()], layout_config)
-    # Render the original landscape template page.  The crop coordinates above
-    # are defined in that page's coordinate system; applying them after the
-    # label has been tiled onto portrait A4 leaves only a thin, blank strip.
     merged_pdf_bytes = _merge_overlay_with_template_pages(overlay_buffer, template_pdf_path)
     return render_pdf_first_page(merged_pdf_bytes, zoom=zoom, clip=clip)
+
+
+def generate_sheet_preview_image(
+    records: list[SlipRecord],
+    template_pdf_path: str | Path,
+    layout_config: dict[str, Any],
+    *,
+    paper_size: str = "A4",
+    zoom: float = 0.85,
+    page_index: int = 0,
+) -> Image.Image:
+    """Render a full A4/Letter imposed sheet preview with margins and dashed cut guides."""
+    if not records:
+        raise ValueError("Cần ít nhất 1 tem để xem trước cả tờ giấy.")
+    layout = get_paper_layout(paper_size, layout_config=layout_config)
+    start = max(0, int(page_index)) * layout.per_page
+    if start >= len(records):
+        start = 0
+    slice_records = [rec.with_payload() for rec in records[start : start + layout.per_page]]
+    overlay_buffer = create_overlay_pdf(slice_records, layout_config)
+    sheet_bytes = merge_overlay_with_template_bytes(
+        overlay_buffer,
+        template_pdf_path,
+        paper_size=paper_size,
+        layout_config=layout_config,
+    )
+    return render_pdf_first_page(sheet_bytes, zoom=zoom, clip=None)
 
 
 def render_pdf_first_page(pdf_bytes: bytes, *, zoom: float = 1.35, clip: fitz.Rect | None = None) -> Image.Image:
@@ -1449,7 +1750,7 @@ def generate_pdf_from_records(
             progress_callback(min(i + len(batch), total_records), total_records, f"Đã ghép {min(i + len(batch), total_records)}/{total_records} tem")
 
     # Bước 3: Dàn trang theo khổ giấy chỉ định (A4: 6 tem/trang, Letter: 4 tem/trang)
-    layout = get_paper_layout(paper_size)
+    layout = get_paper_layout(paper_size, layout_config=current_layout)
     output_pdf = fitz.open()
     try:
         if progress_callback:

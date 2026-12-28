@@ -14,7 +14,7 @@
     "qr_full": {
       "label": "QR đầy đủ",
       "x": 710,
-      "y": 270,
+      "y": 256,
       "width": 100,
       "height": 100
     }
@@ -24,7 +24,7 @@
       "label": "Mã vạch 1D linh kiện (Code 39)",
       "field": "item_code",
       "x": 711,
-      "y": 162,
+      "y": 152,
       "width": 0.65,
       "height": 28.0,
       "barWidth": 0.65,
@@ -179,7 +179,7 @@
       "label": "CAV No. phải 1",
       "field": "cav_no",
       "x": 684,
-      "y": 258
+      "y": 249
     },
     {
       "id": "po_bottom",
@@ -231,6 +231,20 @@
       "y": 410
     }
   ],
+  "template_layout_version": 2,
+  "page_layout": {
+    "a4_preset": "balanced_cut",
+    "a4_top_margin_mm": 5.0,
+    "a4_row_gap_mm": 8.5,
+    "a4_left_margin_mm": 4.65,
+    "a4_column_gap_mm": 8.0,
+    "letter_preset": "balanced_cut",
+    "letter_top_margin_mm": 39.7,
+    "letter_row_gap_mm": 20.0,
+    "letter_left_margin_mm": 5.1,
+    "letter_column_gap_mm": 13.0,
+    "draw_cut_guides": true
+  },
   "options": {
     "hide_total_qty_on_slip": true,
     "hide_package_qty_box": true

@@ -43,6 +43,7 @@ class AsyncPreviewRenderer:
         widget: Any,
         render_fn: RenderFunction,
         *,
+        sheet_render_fn: Any = None,
         debounce_ms: int = 90,
         cache_size: int = 8,
         zoom: float = 1.45,
@@ -50,6 +51,7 @@ class AsyncPreviewRenderer:
     ) -> None:
         self._widget = widget
         self._render_fn = render_fn
+        self._sheet_render_fn = sheet_render_fn
         self._debounce_ms = max(0, int(debounce_ms))
         self._zoom = float(zoom)
         self._cache_size = max(1, int(cache_size))
@@ -75,9 +77,20 @@ class AsyncPreviewRenderer:
         template_path: str | Path,
         layout_config: dict[str, Any],
         on_ready: ReadyCallback,
+        *,
+        preview_mode: str = "single",
+        paper_size: str = "A4",
+        sheet_records: list[Any] | None = None,
     ) -> bool:
-        """Request a preview for `record`. Returns True if served from cache instantly."""
-        key = self._make_key(record, template_path, layout_config)
+        """Request a preview for `record` (single slip or full imposed sheet)."""
+        key = self._make_key(
+            record,
+            template_path,
+            layout_config,
+            preview_mode=preview_mode,
+            paper_size=paper_size,
+            sheet_records=sheet_records,
+        )
 
         with self._lock:
             self._latest_key = key
@@ -89,7 +102,16 @@ class AsyncPreviewRenderer:
             self._safe_apply(on_ready, cached)
             return True
 
-        self._schedule_debounce(record, template_path, layout_config, key, on_ready)
+        self._schedule_debounce(
+            record,
+            template_path,
+            layout_config,
+            key,
+            on_ready,
+            preview_mode=preview_mode,
+            paper_size=paper_size,
+            sheet_records=sheet_records,
+        )
         return False
 
     def invalidate(self) -> None:
@@ -114,14 +136,30 @@ class AsyncPreviewRenderer:
 
     # --------------------------------------------------------- internals
 
-    def _make_key(self, record: Any, template_path: str | Path, layout_config: dict[str, Any]) -> tuple:
+    def _make_key(
+        self,
+        record: Any,
+        template_path: str | Path,
+        layout_config: dict[str, Any],
+        *,
+        preview_mode: str = "single",
+        paper_size: str = "A4",
+        sheet_records: list[Any] | None = None,
+    ) -> tuple:
         try:
             mtime = Path(template_path).stat().st_mtime_ns
         except OSError:
             mtime = -1
 
         try:
-            fields = json.dumps(record.as_field_map(), sort_keys=True, ensure_ascii=False)
+            if preview_mode == "sheet" and sheet_records:
+                fields = json.dumps(
+                    [r.as_field_map() for r in sheet_records[:6]],
+                    sort_keys=True,
+                    ensure_ascii=False,
+                )
+            else:
+                fields = json.dumps(record.as_field_map(), sort_keys=True, ensure_ascii=False)
         except Exception:  # noqa: BLE001
             fields = str(record)
 
@@ -132,7 +170,7 @@ class AsyncPreviewRenderer:
         except Exception:  # noqa: BLE001
             layout_hash = str(id(layout_config))
 
-        return (str(template_path), mtime, fields, layout_hash, round(self._zoom, 3))
+        return (str(template_path), mtime, fields, layout_hash, round(self._zoom, 3), preview_mode, paper_size)
 
     def _cache_get(self, key: tuple) -> Optional[Image.Image]:
         image = self._cache.get(key)
@@ -161,11 +199,24 @@ class AsyncPreviewRenderer:
         layout_config: dict[str, Any],
         key: tuple,
         on_ready: ReadyCallback,
+        *,
+        preview_mode: str = "single",
+        paper_size: str = "A4",
+        sheet_records: list[Any] | None = None,
     ) -> None:
         self._cancel_debounce()
         self._debounce_after = self._widget.after(
             self._debounce_ms,
-            lambda: self._start_render(record, template_path, layout_config, key, on_ready),
+            lambda: self._start_render(
+                record,
+                template_path,
+                layout_config,
+                key,
+                on_ready,
+                preview_mode=preview_mode,
+                paper_size=paper_size,
+                sheet_records=sheet_records,
+            ),
         )
 
     def _start_render(
@@ -175,6 +226,10 @@ class AsyncPreviewRenderer:
         layout_config: dict[str, Any],
         key: tuple,
         on_ready: ReadyCallback,
+        *,
+        preview_mode: str = "single",
+        paper_size: str = "A4",
+        sheet_records: list[Any] | None = None,
     ) -> None:
         self._debounce_after = None
 
@@ -187,6 +242,7 @@ class AsyncPreviewRenderer:
         # Deep-copy the layout dict so UI-thread mutations during rendering
         # cannot corrupt the snapshot being drawn.
         layout_snapshot = copy.deepcopy(layout_config)
+        sheet_snapshot = list(sheet_records[:6]) if sheet_records else None
 
         with self._lock:
             self._seq += 1
@@ -195,15 +251,35 @@ class AsyncPreviewRenderer:
 
         worker = threading.Thread(
             target=self._worker,
-            args=(seq, key, record, str(template_path), layout_snapshot),
+            args=(seq, key, record, str(template_path), layout_snapshot, preview_mode, paper_size, sheet_snapshot),
             daemon=True,
         )
         worker.start()
         self._ensure_polling()
 
-    def _worker(self, seq: int, key: tuple, record: Any, template_path: str, layout_config: dict[str, Any]) -> None:
+    def _worker(
+        self,
+        seq: int,
+        key: tuple,
+        record: Any,
+        template_path: str,
+        layout_config: dict[str, Any],
+        preview_mode: str = "single",
+        paper_size: str = "A4",
+        sheet_records: list[Any] | None = None,
+    ) -> None:
         try:
-            image = self._render_fn(record, template_path, layout_config, zoom=self._zoom)
+            if preview_mode == "sheet" and self._sheet_render_fn is not None:
+                recs = sheet_records if sheet_records else [record]
+                image = self._sheet_render_fn(
+                    recs,
+                    template_path,
+                    layout_config,
+                    paper_size=paper_size,
+                    zoom=min(self._zoom, 0.95),
+                )
+            else:
+                image = self._render_fn(record, template_path, layout_config, zoom=self._zoom)
             payload: Any = image
         except Exception as exc:  # noqa: BLE001
             payload = exc

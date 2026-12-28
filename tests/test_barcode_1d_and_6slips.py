@@ -170,7 +170,7 @@ def test_barcode_1d_in_default_layout_config():
     assert bc_cfg["label"] == "Mã vạch 1D linh kiện (Code 39)"
     assert bc_cfg["field"] == "item_code"
     assert bc_cfg["x"] == 711
-    assert bc_cfg["y"] == 162
+    assert bc_cfg["y"] == 152
     assert bc_cfg["width"] == 0.65
     assert bc_cfg["height"] == 28.0
     assert bc_cfg["barWidth"] == 0.65
@@ -190,7 +190,7 @@ def test_barcode_1d_in_layout_config_json():
 
     bc_disk = content["barcode_positions"]["barcode_item_code"]
     assert bc_disk["x"] == 711
-    assert bc_disk["y"] == 162
+    assert bc_disk["y"] == 152
     assert bc_disk["barWidth"] == 0.65
     assert bc_disk["barHeight"] == 28.0
     assert bc_disk["checksum"] == 0
@@ -209,7 +209,7 @@ def test_list_layout_items_includes_barcode():
     assert item["label"] == "Mã vạch 1D linh kiện (Code 39)"
     assert item["field"] == "item_code"
     assert item["x"] == 711
-    assert item["y"] == 162
+    assert item["y"] == 152
     assert item["width"] == 0.65
     assert item["height"] == 28.0
 
@@ -248,7 +248,7 @@ def test_resize_layout_controller_barcode_handling(tk_root):
 
     state.layout_choice_var.set("barcode_item_code")
     state.x_var.set("711")
-    state.y_var.set("162")
+    state.y_var.set("152")
     state.width_var.set("0.65")
     state.height_var.set("28.0")
 
@@ -390,20 +390,20 @@ def test_destination_box_geometry_and_margins():
     assert EDI_ROWS == 3
     assert EDI_PER_A4_PAGE == 6
 
-    # Verify destination box dimensions (100% scale)
+    # Verify destination box dimensions (100% scale, compacted 90.00 mm slip height)
     assert EDI_LABEL_WIDTH == pytest.approx(273.12, abs=0.01)
-    assert EDI_LABEL_HEIGHT == pytest.approx(276.24, abs=0.01)
+    assert EDI_LABEL_HEIGHT == pytest.approx(255.12, abs=0.01)
 
     # Verify aspect ratio preservation
     original_aspect_ratio = EDI_TEMPLATE_CROP.width / EDI_TEMPLATE_CROP.height
     dest_aspect_ratio = EDI_LABEL_WIDTH / EDI_LABEL_HEIGHT
     assert dest_aspect_ratio == pytest.approx(original_aspect_ratio, rel=1e-4)
 
-    # Verify margins and gaps (17.30 mm blade cut clearance gap between columns, 2.32 mm between rows with margin = 0)
-    assert EDI_COLUMN_GAP == pytest.approx(49.035, abs=0.01)  # 17.30 mm
-    assert EDI_ROW_GAP == pytest.approx(6.584, abs=0.01)     # 2.32 mm
-    assert EDI_TOP_MARGIN == pytest.approx(0.0, abs=0.01)
-    assert EDI_LEFT_MARGIN == pytest.approx(0.0, abs=0.01)
+    # Verify margins and gaps (8.00 mm col gap, 8.50 mm row gap, 5.00 mm top/bot, 4.65 mm left/right)
+    assert EDI_COLUMN_GAP == pytest.approx(22.674, abs=0.01)  # 8.00 mm
+    assert EDI_ROW_GAP == pytest.approx(24.092, abs=0.01)     # 8.50 mm
+    assert EDI_TOP_MARGIN == pytest.approx(14.173, abs=0.01)  # 5.00 mm
+    assert EDI_LEFT_MARGIN == pytest.approx(13.181, abs=0.01) # 4.65 mm
 
     # Verify horizontal symmetry and vertical cut gutter alignment with A4 midline (X = 297.64 pt)
     a4_w, a4_h = A4
@@ -437,7 +437,9 @@ def test_destination_box_geometry_and_margins():
 
 
 def test_letter_layout_geometry_and_margins():
-    """Verify Letter paper layout provides 4 slips/page at 100% unscaled scale with 5.0 mm gaps."""
+    """Verify Letter paper layout provides 4 slips/page at 100% unscaled scale with generous blade gaps."""
+    from core.slip_printer_engine import PT_PER_MM
+
     layout = get_paper_layout("Letter")
     assert layout.name == "Letter"
     assert layout.columns == 2
@@ -448,9 +450,11 @@ def test_letter_layout_geometry_and_margins():
     assert layout.label_width == pytest.approx(EDI_LABEL_WIDTH, abs=0.01)
     assert layout.label_height == pytest.approx(EDI_LABEL_HEIGHT, abs=0.01)
 
-    # 5.0 mm blade cut clearance gaps
-    assert layout.column_gap == pytest.approx(14.17, abs=0.01)  # 5.0 mm
-    assert layout.row_gap == pytest.approx(14.17, abs=0.01)     # 5.0 mm
+    # Upgraded generous blade cut clearance gaps (13.0 mm column gap, 20.0 mm row gap)
+    assert layout.column_gap == pytest.approx(13.0 * PT_PER_MM, abs=0.02)
+    assert layout.row_gap == pytest.approx(20.0 * PT_PER_MM, abs=0.02)
+    assert layout.left_margin == pytest.approx(5.1 * PT_PER_MM, abs=0.02)
+    assert layout.top_margin == pytest.approx(39.7 * PT_PER_MM, abs=0.02)
 
     let_w, let_h = letter
     assert layout.page_width == pytest.approx(let_w, abs=0.01)
@@ -675,4 +679,146 @@ def test_add_record_prevents_po_leak_after_selecting_existing_row(tk_root, tmp_p
         assert po3 != po2
         assert po3.startswith("11")
     finally:
+        state.po_registry.close()
+
+
+def test_a4_presets_validation_migration_sheet_preview_and_bold_item_fields(tmp_path: Path) -> None:
+    import fitz
+    from PIL import Image
+    from core.slip_printer_engine import (
+        A4_PAGE_LAYOUT_PRESETS,
+        SlipRecord,
+        create_overlay_pdf,
+        generate_sheet_preview_image,
+        get_paper_layout,
+        load_layout_config,
+        validate_a4_page_layout,
+    )
+
+    # 1. All presets fit strictly inside A4 (595.28 x 841.89 pt)
+    for preset_name, preset in A4_PAGE_LAYOUT_PRESETS.items():
+        checked = validate_a4_page_layout(preset)
+        assert checked["a4_bottom_margin_mm"] >= 0.0
+        assert checked["a4_right_margin_mm"] >= 0.0
+        layout = get_paper_layout("A4", layout_config={"page_layout": preset})
+        assert layout.left_margin + 2 * layout.label_width + layout.column_gap <= layout.page_width + 0.1, preset_name
+        assert layout.top_margin + 3 * layout.label_height + 2 * layout.row_gap <= layout.page_height + 0.1, preset_name
+
+    # Overflow and negative rejection
+    with pytest.raises(ValueError):
+        validate_a4_page_layout({"a4_top_margin_mm": -1.0, "a4_row_gap_mm": 8.5, "a4_left_margin_mm": 4.65, "a4_column_gap_mm": 8.0})
+    with pytest.raises(ValueError):
+        validate_a4_page_layout({"a4_top_margin_mm": 10.0, "a4_row_gap_mm": 15.0, "a4_left_margin_mm": 4.65, "a4_column_gap_mm": 8.0})
+
+    # 2. v1 -> v2 migration
+    legacy_path = tmp_path / "legacy_layout.json"
+    legacy_path.write_text(
+        json.dumps({
+            "font": {"name": "Helvetica", "size": 10},
+            "qr_positions": {"qr_122": {"label": "QR122", "x": 200, "y": 150, "width": 100, "height": 100}, "qr_full": {"label": "QR", "x": 710, "y": 270, "width": 100, "height": 100}},
+            "barcode_positions": {"barcode_item_code": {"label": "BC", "field": "item_code", "x": 711, "y": 162, "width": 0.65, "height": 28.0, "barWidth": 0.65, "barHeight": 28.0}},
+            "text_positions": [{"id": "cav_right_1", "label": "CAV", "field": "cav_no", "x": 684, "y": 258}],
+            "options": {"hide_total_qty_on_slip": True, "hide_package_qty_box": True},
+        }),
+        encoding="utf-8",
+    )
+    migrated = load_layout_config(legacy_path)
+    assert migrated["template_layout_version"] == 2
+    assert migrated["qr_positions"]["qr_full"]["y"] == 256
+    assert migrated["barcode_positions"]["barcode_item_code"]["y"] == 152
+    assert migrated["text_positions"][0]["y"] == 249
+    assert migrated["page_layout"]["a4_row_gap_mm"] == 8.5
+
+    # 3. Embedded Arial Bold font for item_code & item_name + Sheet Preview image
+    rec = SlipRecord(1, "2E20270016", "BOLD PART NAME", "50", "100", "1126111701", "01", "01", "001", "01", "20261117", cav_no="1/2")
+    overlay = create_overlay_pdf([rec.with_payload()], migrated)
+    overlay_doc = fitz.open(stream=overlay.getvalue(), filetype="pdf")
+    fonts = {f[3] for f in overlay_doc[0].get_fonts()}
+    overlay_doc.close()
+    assert any("Arial-Bold" in fname for fname in fonts)
+
+    sheet_img = generate_sheet_preview_image([rec], "template.pdf", migrated, paper_size="A4", zoom=0.8)
+    assert isinstance(sheet_img, Image.Image)
+    assert sheet_img.width > 400 and sheet_img.height > 550
+
+
+def test_letter_presets_validation_migration_ui_and_sheet_preview(tmp_path: Path, tk_root) -> None:
+    """Verify all Letter presets, validation bounds, config migration, UI editing, and 4-slip sheet preview."""
+    from core.slip_printer_engine import (
+        LETTER_PAGE_LAYOUT_PRESETS,
+        SlipRecord,
+        generate_sheet_preview_image,
+        get_paper_layout,
+        load_layout_config,
+        validate_letter_page_layout,
+    )
+    from ui.components.layout_tab import LayoutTabPanel
+
+    # 1. All Letter presets fit strictly inside US Letter (612 x 792 pt)
+    for preset_name, preset in LETTER_PAGE_LAYOUT_PRESETS.items():
+        checked = validate_letter_page_layout(preset)
+        assert checked["letter_bottom_margin_mm"] >= 0.0
+        assert checked["letter_right_margin_mm"] >= 0.0
+        layout = get_paper_layout("Letter", layout_config={"page_layout": preset})
+        assert layout.left_margin + 2 * layout.label_width + layout.column_gap <= layout.page_width + 0.1, preset_name
+        assert layout.top_margin + 2 * layout.label_height + layout.row_gap <= layout.page_height + 0.1, preset_name
+
+    # Overflow and negative rejection for Letter
+    with pytest.raises(ValueError):
+        validate_letter_page_layout(
+            {"letter_top_margin_mm": -1.0, "letter_row_gap_mm": 20.0, "letter_left_margin_mm": 5.1, "letter_column_gap_mm": 13.0}
+        )
+    with pytest.raises(ValueError):
+        validate_letter_page_layout(
+            {"letter_top_margin_mm": 10.0, "letter_row_gap_mm": 20.0, "letter_left_margin_mm": 10.0, "letter_column_gap_mm": 20.0}
+        )
+    with pytest.raises(ValueError):
+        validate_letter_page_layout(
+            {"letter_top_margin_mm": 50.0, "letter_row_gap_mm": 60.0, "letter_left_margin_mm": 5.1, "letter_column_gap_mm": 13.0}
+        )
+
+    # 2. Existing A4-only page_layout config auto-merges default Letter keys without losing A4 overrides
+    cfg_path = tmp_path / "a4_only_layout.json"
+    cfg_path.write_text(
+        json.dumps({
+            "page_layout": {
+                "a4_preset": "max_row_gap",
+                "a4_top_margin_mm": 3.5,
+                "a4_row_gap_mm": 10.0,
+                "a4_left_margin_mm": 4.65,
+                "a4_column_gap_mm": 8.0,
+                "draw_cut_guides": True,
+            }
+        }),
+        encoding="utf-8",
+    )
+    merged = load_layout_config(cfg_path)
+    assert merged["page_layout"]["a4_row_gap_mm"] == 10.0
+    assert merged["page_layout"]["letter_row_gap_mm"] == 20.0
+    assert merged["page_layout"]["letter_column_gap_mm"] == 13.0
+
+    # 3. LayoutTabPanel Letter UI preset switching & controller persistence + sheet preview
+    state = AppState(tk_root)
+    state.layout_path = cfg_path
+    state.layout_config = merged
+    controller = AppController(state)
+    controller._sync_page_layout_vars_from_config()
+    panel = LayoutTabPanel(tk_root, controller)
+    try:
+        panel.sync_paper_target_ui("Letter")
+        wide_label = LETTER_PAGE_LAYOUT_PRESETS["wide_gaps"]["label"]
+        panel._on_a4_preset_selected(wide_label)
+        assert state.letter_preset_var.get() == "wide_gaps"
+        assert float(state.letter_row_gap_mm_var.get()) == 30.0
+        assert float(state.letter_column_gap_mm_var.get()) == 14.0
+        saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+        assert saved["page_layout"]["letter_row_gap_mm"] == 30.0
+        assert saved["page_layout"]["a4_row_gap_mm"] == 10.0
+
+        rec = SlipRecord(1, "3V2ND00160", "COVER RIGHT", "20", "80", "1126111701", "00010", "+001", "001/004", "01", "")
+        letter_img = generate_sheet_preview_image([rec], "template.pdf", saved, paper_size="Letter", zoom=0.8)
+        assert isinstance(letter_img, Image.Image)
+        assert letter_img.width > 400 and letter_img.height > 500
+    finally:
+        panel.destroy()
         state.po_registry.close()

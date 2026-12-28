@@ -266,9 +266,10 @@ class VisualUserGuideWindow(ctk.CTkToplevel):
         )
         self.btn_prev.pack(side=tk.LEFT, padx=18, pady=10)
 
+        total_ch = len(self.chapters)
         self.progress_label = ctk.CTkLabel(
             footer,
-            text="Đang xem: Chuyên đề 1 / 6",
+            text=f"Đang xem: Chuyên đề 1 / {total_ch}",
             font=FONTS["sub_header"],
             text_color=COLORS["primary"],
         )
@@ -318,7 +319,7 @@ class VisualUserGuideWindow(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             self.sidebar_frame,
-            text="DANH MỤC 6 CHUYÊN ĐỀ",
+            text=f"DANH MỤC {len(self.chapters)} CHUYÊN ĐỀ",
             font=FONTS["sub_header"],
             text_color=COLORS["text_main"],
             anchor="w",
@@ -384,7 +385,7 @@ class VisualUserGuideWindow(ctk.CTkToplevel):
 
         self.chapter_badge_lbl = ctk.CTkLabel(
             banner_top,
-            text="CHUYÊN ĐỀ 1 / 6",
+            text=f"CHUYÊN ĐỀ 1 / {len(self.chapters)}",
             font=FONTS["small_bold"],
             text_color="#34D399",
             fg_color="#064E3B",
@@ -526,7 +527,7 @@ class VisualUserGuideWindow(ctk.CTkToplevel):
                 self.nav_list_frame,
                 text=ch["short_title"],
                 anchor="w",
-                height=40,
+                height=34,
                 corner_radius=8,
                 fg_color=COLORS["primary"] if is_selected else "transparent",
                 hover_color=COLORS["primary_hover"] if is_selected else COLORS["secondary"],
@@ -534,7 +535,7 @@ class VisualUserGuideWindow(ctk.CTkToplevel):
                 font=FONTS["body_bold"] if is_selected else FONTS["body"],
                 command=lambda target_idx=idx: self.select_chapter(target_idx),
             )
-            btn.pack(fill=tk.X, padx=4, pady=3)
+            btn.pack(fill=tk.X, padx=4, pady=2)
             self._chapter_buttons[idx] = btn
 
     def _on_search_changed(self) -> None:

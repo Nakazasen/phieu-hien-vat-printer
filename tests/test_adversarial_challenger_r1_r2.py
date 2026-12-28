@@ -210,17 +210,17 @@ class TestBarcode1DStress:
         # Top-down coordinates on landscape A4:
         # Drawing baseline is at canvas Y = H - bc_y
         # Barcode height goes upwards on canvas, so top-down Y range is [bc_y - bar_height, bc_y]
-        barcode_top_y = bc_y - bar_height  # 162 - 20 = 142 pt
-        barcode_bottom_y = bc_y            # 162 pt
+        barcode_top_y = bc_y - bar_height  # 152 - 20 = 132 pt
+        barcode_bottom_y = bc_y            # 152 pt
 
         # QR code top-down Y range: [qr_y - qr_height, qr_y]
-        qr_top_y = qr_cfg["y"] - qr_cfg["height"]  # 270 - 100 = 170 pt
-        qr_bottom_y = qr_cfg["y"]                  # 270 pt
+        qr_top_y = qr_cfg["y"] - qr_cfg["height"]  # 256 - 100 = 156 pt
+        qr_bottom_y = qr_cfg["y"]                  # 256 pt
 
         # 1. Assert barcode is strictly above QR code
         assert barcode_bottom_y < qr_top_y, "Barcode bottom must be above QR code top"
         clearance = qr_top_y - barcode_bottom_y
-        assert clearance == 8.0, f"Expected 8.0 pt clearance, got {clearance} pt"
+        assert clearance == 4.0, f"Expected 4.0 pt clearance, got {clearance} pt"
 
         # 2. Assert barcode is below upper border / header elements (Y ~ 100 pt)
         assert barcode_top_y >= 100.0, "Barcode must be below header elements"

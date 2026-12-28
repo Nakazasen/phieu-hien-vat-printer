@@ -346,14 +346,25 @@ class DataTabPanel(ctk.CTkFrame):
 
         # Header preview kèm thanh công tắc nhanh
         preview_top_bar = ctk.CTkFrame(preview_frame, fg_color="transparent")
-        preview_top_bar.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 4))
+        preview_top_bar.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
         preview_top_bar.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(preview_top_bar, text="🔍 Xem trước tem in", font=ctk.CTkFont(size=15, weight="bold")).grid(
             row=0, column=0, sticky="w"
         )
 
-        # Cụm công tắc tùy chọn hiển thị nhanh (Quick switches)
+        self.preview_mode_seg = ctk.CTkSegmentedButton(
+            preview_top_bar,
+            values=["1 tem", "Cả tờ giấy"],
+            height=26,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._on_preview_mode_changed,
+        )
+        self.preview_mode_seg.grid(row=0, column=1, sticky="e")
+        cur_mode_label = "Cả tờ giấy" if self.app_state.preview_mode_var.get() == "sheet" else "1 tem"
+        self.preview_mode_seg.set(cur_mode_label)
+
+        # Cụm công tắc tùy chọn hiển thị nhanh (Quick switches) + tóm tắt khe cắt A4
         quick_opts = ctk.CTkFrame(preview_frame, corner_radius=8, fg_color=("gray92", "gray20"))
         quick_opts.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
         quick_opts.grid_columnconfigure((0, 1), weight=1)
@@ -366,7 +377,7 @@ class DataTabPanel(ctk.CTkFrame):
             progress_color=("#10B981", "#059669"),
             command=self.controller.on_layout_option_changed,
         )
-        self.sw_quick_hide_total.grid(row=0, column=0, padx=(10, 4), pady=5, sticky="w")
+        self.sw_quick_hide_total.grid(row=0, column=0, padx=(10, 4), pady=(5, 2), sticky="w")
 
         self.sw_quick_hide_pkg = ctk.CTkSwitch(
             quick_opts,
@@ -376,7 +387,16 @@ class DataTabPanel(ctk.CTkFrame):
             progress_color=("#10B981", "#059669"),
             command=self.controller.on_layout_option_changed,
         )
-        self.sw_quick_hide_pkg.grid(row=0, column=1, padx=(4, 10), pady=5, sticky="e")
+        self.sw_quick_hide_pkg.grid(row=0, column=1, padx=(4, 10), pady=(5, 2), sticky="e")
+
+        self.lbl_sheet_spacing_badge = ctk.CTkLabel(
+            quick_opts,
+            text="",
+            font=ctk.CTkFont(size=10),
+            text_color=("gray35", "gray70"),
+        )
+        self.lbl_sheet_spacing_badge.grid(row=1, column=0, columnspan=2, sticky="w", padx=10, pady=(0, 5))
+        self.sync_sheet_spacing_badge()
 
         self.preview_image_label = ctk.CTkLabel(
             preview_frame, text="Chưa có dữ liệu để xem trước", font=ctk.CTkFont(size=13), text_color="gray50"
@@ -819,6 +839,45 @@ class DataTabPanel(ctk.CTkFrame):
     def refresh_preview_image(self) -> None:
         if self.controller.view and self.controller.view is not self:
             self.controller.view.refresh_preview_image()
+
+    def _on_preview_mode_changed(self, value: str) -> None:
+        mode = "sheet" if str(value).strip() == "Cả tờ giấy" else "single"
+        self.app_state.preview_mode_var.set(mode)
+        self.refresh_preview_image()
+
+    def sync_sheet_spacing_badge(self) -> None:
+        if not hasattr(self, "lbl_sheet_spacing_badge"):
+            return
+        paper = self.app_state.paper_size_var.get() if hasattr(self.app_state, "paper_size_var") else "A4"
+        if str(paper).strip().lower() == "letter":
+            row_gap = self.app_state.letter_row_gap_mm_var.get() if hasattr(self.app_state, "letter_row_gap_mm_var") else "20.0"
+            col_gap = self.app_state.letter_column_gap_mm_var.get() if hasattr(self.app_state, "letter_column_gap_mm_var") else "13.0"
+            top_m = self.app_state.letter_top_margin_mm_var.get() if hasattr(self.app_state, "letter_top_margin_mm_var") else "39.7"
+            left_m = self.app_state.letter_left_margin_mm_var.get() if hasattr(self.app_state, "letter_left_margin_mm_var") else "5.1"
+            text = f"📏 Letter (4 tem · 90mm): Khe hàng {row_gap} mm · Khe cột {col_gap} mm · Lề {top_m}/{left_m} mm"
+        else:
+            row_gap = self.app_state.a4_row_gap_mm_var.get() if hasattr(self.app_state, "a4_row_gap_mm_var") else "8.5"
+            col_gap = self.app_state.a4_column_gap_mm_var.get() if hasattr(self.app_state, "a4_column_gap_mm_var") else "8.0"
+            top_m = self.app_state.a4_top_margin_mm_var.get() if hasattr(self.app_state, "a4_top_margin_mm_var") else "5.0"
+            left_m = self.app_state.a4_left_margin_mm_var.get() if hasattr(self.app_state, "a4_left_margin_mm_var") else "4.65"
+            text = f"📏 A4 (6 tem · 90mm): Khe hàng {row_gap} mm · Khe cột {col_gap} mm · Lề {top_m}/{left_m} mm"
+        self.lbl_sheet_spacing_badge.configure(text=text)
+
+    def sync_access_mode_ui(self, *, allow_manual: bool = True) -> None:
+        """Lock/unlock spec entry fields when manual entry outside 5000PJ is restricted."""
+        if not getattr(self.app_state, "enforce_access_control", True):
+            return
+        target_state = "normal" if allow_manual else "readonly"
+        for widget in (
+            getattr(self, "item_name_entry", None),
+            getattr(self, "carton_qty_entry", None),
+            getattr(self, "rev_entry", None),
+        ):
+            if widget is not None:
+                try:
+                    widget.configure(state=target_state)
+                except Exception:  # noqa: BLE001
+                    pass
 
     def has_pending_form_changes(self) -> bool:
         if not self.app_state.records:

@@ -60,10 +60,10 @@ def isolated_app(tk_root, tmp_path, monkeypatch):
 
 
 def test_user_guide_assets_and_chapters_complete():
-    """Verify all 6 chapters, annotated PNG screenshots, HTML manual, and PDF manual exist and are non-empty."""
+    """Verify all 8 chapters, annotated PNG screenshots, HTML manual, and PDF manual exist and are non-empty."""
     assets_dir = get_user_guide_assets_dir()
     assert assets_dir.is_dir(), f"Missing user_guide assets directory: {assets_dir}"
-    assert len(USER_GUIDE_CHAPTERS) == 6
+    assert len(USER_GUIDE_CHAPTERS) == 8
 
     for idx, ch in enumerate(USER_GUIDE_CHAPTERS):
         assert ch["id"] == f"ch0{idx + 1}"
@@ -119,11 +119,16 @@ def test_visual_user_guide_window_navigation_and_search(isolated_app):
     app.update_idletasks()
     assert 1 in guide.filtered_indices
 
+    guide.search_var.set("Delta")
+    guide._on_search_changed()
+    app.update_idletasks()
+    assert 7 in guide.filtered_indices
+
     # Clear search
     guide.search_var.set("")
     guide._on_search_changed()
     app.update_idletasks()
-    assert len(guide.filtered_indices) == 6
+    assert len(guide.filtered_indices) == 8
 
     # Zoom dialog
     guide.open_zoom_dialog()

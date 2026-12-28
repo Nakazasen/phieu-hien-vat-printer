@@ -310,10 +310,12 @@ class PORegistry:
     ) -> None:
         if not combos:
             return
+        cursor = self._conn.cursor()
         try:
+            cursor.execute("BEGIN IMMEDIATE")
             for po, po_detail, po_sub, box in combos:
                 try:
-                    self._conn.execute(
+                    cursor.execute(
                         "INSERT INTO po_registry (po, po_detail, po_sub, box) "
                         "VALUES (?, ?, ?, ?)",
                         (po, po_detail, po_sub, box),

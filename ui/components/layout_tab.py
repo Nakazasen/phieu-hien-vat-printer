@@ -2,7 +2,17 @@ from tkinter import ttk
 
 import customtkinter as ctk
 
-from core.slip_printer_engine import FIELD_LABELS, list_layout_items
+from core.slip_printer_engine import (
+    A4_PAGE_LAYOUT_PRESETS,
+    EDI_LABEL_HEIGHT,
+    EDI_LABEL_WIDTH,
+    FIELD_LABELS,
+    LETTER_PAGE_LAYOUT_PRESETS,
+    PT_PER_MM,
+    list_layout_items,
+    validate_a4_page_layout,
+    validate_letter_page_layout,
+)
 from ui.app_controller import AppController
 
 
@@ -300,6 +310,259 @@ class LayoutTabPanel(ctk.CTkFrame):
             text_color=("gray40", "gray60"),
         ).grid(row=7, column=0, sticky="w", padx=10, pady=(2, 8))
 
+        self._build_a4_page_layout_card(editor)
+
+    def _build_a4_page_layout_card(self, parent) -> None:
+        card = ctk.CTkFrame(parent, corner_radius=10, border_width=1, border_color=("gray75", "gray30"))
+        self.page_layout_card = card
+        card.grid(row=8, column=0, sticky="ew", padx=10, pady=(4, 12))
+        card.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            card,
+            text="📏 Dàn trang (A4 6 tem / Letter 4 tem) & Khe dao cắt (mm)",
+            font=ctk.CTkFont(size=12, weight="bold"),
+        ).grid(row=0, column=0, columnspan=2, sticky="w", padx=10, pady=(8, 4))
+
+        self._paper_target_map = {
+            "A4 (6 tem)": "A4",
+            "Letter (4 tem)": "Letter",
+        }
+        cur_paper = (
+            self.app_state.paper_size_var.get()
+            if hasattr(self.app_state, "paper_size_var")
+            else "A4"
+        )
+        self._active_page_paper = "Letter" if str(cur_paper).strip().lower() == "letter" else "A4"
+
+        self.paper_target_segment = ctk.CTkSegmentedButton(
+            card,
+            values=list(self._paper_target_map.keys()),
+            height=26,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._on_page_target_selected,
+        )
+        self.paper_target_segment.grid(row=1, column=0, columnspan=2, sticky="ew", padx=10, pady=(2, 4))
+        self.paper_target_segment.set("Letter (4 tem)" if self._active_page_paper == "Letter" else "A4 (6 tem)")
+
+        self._preset_choices_by_paper = {
+            "A4": {
+                **{v["label"]: k for k, v in A4_PAGE_LAYOUT_PRESETS.items()},
+                "Tùy chỉnh thông số (mm)": "custom",
+            },
+            "Letter": {
+                **{v["label"]: k for k, v in LETTER_PAGE_LAYOUT_PRESETS.items()},
+                "Tùy chỉnh thông số (mm)": "custom",
+            },
+        }
+        self._preset_labels_by_paper = {
+            paper: {v: k for k, v in mapping.items()}
+            for paper, mapping in self._preset_choices_by_paper.items()
+        }
+        # Preserve legacy dict aliases for external callers/tests
+        self._a4_preset_choices = self._preset_choices_by_paper["A4"]
+        self._a4_preset_labels = self._preset_labels_by_paper["A4"]
+
+        ctk.CTkLabel(card, text="Chế độ:", font=ctk.CTkFont(size=11, weight="bold")).grid(
+            row=2, column=0, sticky="w", padx=(10, 6), pady=4
+        )
+        self.a4_preset_menu = ctk.CTkOptionMenu(
+            card,
+            values=list(self._preset_choices_by_paper[self._active_page_paper].keys()),
+            height=28,
+            font=ctk.CTkFont(size=11),
+            command=self._on_a4_preset_selected,
+        )
+        self.a4_preset_menu.grid(row=2, column=1, sticky="ew", padx=(0, 10), pady=4)
+
+        self._a4_inputs_frame, a4_entries = self._build_margin_entries_frame(
+            card,
+            self.app_state.a4_top_margin_mm_var,
+            self.app_state.a4_row_gap_mm_var,
+            self.app_state.a4_left_margin_mm_var,
+            self.app_state.a4_column_gap_mm_var,
+        )
+        self.ent_a4_top, self.ent_a4_row_gap, self.ent_a4_left, self.ent_a4_col_gap = a4_entries
+
+        self._letter_inputs_frame, letter_entries = self._build_margin_entries_frame(
+            card,
+            self.app_state.letter_top_margin_mm_var,
+            self.app_state.letter_row_gap_mm_var,
+            self.app_state.letter_left_margin_mm_var,
+            self.app_state.letter_column_gap_mm_var,
+        )
+        self.ent_letter_top, self.ent_letter_row_gap, self.ent_letter_left, self.ent_letter_col_gap = letter_entries
+
+        self.sw_cut_guides = ctk.CTkSwitch(
+            card,
+            text="In đường nét đứt căn dao cắt giữa khe",
+            font=ctk.CTkFont(size=11),
+            variable=self.app_state.draw_cut_guides_var,
+            progress_color=("#10B981", "#059669"),
+        )
+        self.sw_cut_guides.grid(row=4, column=0, columnspan=2, sticky="w", padx=10, pady=(4, 4))
+
+        self.lbl_a4_summary = ctk.CTkLabel(
+            card,
+            text="",
+            font=ctk.CTkFont(size=10),
+            text_color=("gray40", "gray60"),
+            justify="left",
+            wraplength=310,
+        )
+        self.lbl_a4_summary.grid(row=5, column=0, columnspan=2, sticky="w", padx=10, pady=(0, 6))
+
+        self.btn_apply_a4_layout = ctk.CTkButton(
+            card,
+            text="📐 Áp dụng & Lưu dàn trang A4",
+            height=30,
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=("#2563EB", "#1D4ED8"),
+            hover_color=("#1D4ED8", "#1E40AF"),
+            text_color="white",
+            command=self._on_apply_a4_page_layout,
+        )
+        self.btn_apply_a4_layout.grid(row=6, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 10))
+        self._sync_page_layout_card_ui()
+
+    def _build_margin_entries_frame(
+        self,
+        parent,
+        top_var: ctk.StringVar,
+        row_gap_var: ctk.StringVar,
+        left_var: ctk.StringVar,
+        col_gap_var: ctk.StringVar,
+    ) -> tuple[ctk.CTkFrame, tuple[ctk.CTkEntry, ctk.CTkEntry, ctk.CTkEntry, ctk.CTkEntry]]:
+        frame = ctk.CTkFrame(parent, fg_color="transparent")
+        frame.grid_columnconfigure((1, 3), weight=1)
+
+        ctk.CTkLabel(frame, text="Lề trên:", font=ctk.CTkFont(size=11)).grid(row=0, column=0, sticky="w", padx=(0, 4), pady=3)
+        ent_top = ctk.CTkEntry(frame, textvariable=top_var, height=26, font=ctk.CTkFont(size=11))
+        ent_top.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=3)
+
+        ctk.CTkLabel(frame, text="Khe hàng:", font=ctk.CTkFont(size=11)).grid(row=0, column=2, sticky="w", padx=(4, 4), pady=3)
+        ent_row_gap = ctk.CTkEntry(frame, textvariable=row_gap_var, height=26, font=ctk.CTkFont(size=11))
+        ent_row_gap.grid(row=0, column=3, sticky="ew", padx=0, pady=3)
+
+        ctk.CTkLabel(frame, text="Lề trái:", font=ctk.CTkFont(size=11)).grid(row=1, column=0, sticky="w", padx=(0, 4), pady=3)
+        ent_left = ctk.CTkEntry(frame, textvariable=left_var, height=26, font=ctk.CTkFont(size=11))
+        ent_left.grid(row=1, column=1, sticky="ew", padx=(0, 8), pady=3)
+
+        ctk.CTkLabel(frame, text="Khe cột:", font=ctk.CTkFont(size=11)).grid(row=1, column=2, sticky="w", padx=(4, 4), pady=3)
+        ent_col_gap = ctk.CTkEntry(frame, textvariable=col_gap_var, height=26, font=ctk.CTkFont(size=11))
+        ent_col_gap.grid(row=1, column=3, sticky="ew", padx=0, pady=3)
+
+        for entry in (ent_top, ent_row_gap, ent_left, ent_col_gap):
+            entry.bind("<FocusOut>", lambda _e: self._sync_a4_summary_label(), add="+")
+            entry.bind("<Return>", lambda _e: self._on_apply_a4_page_layout(), add="+")
+
+        return frame, (ent_top, ent_row_gap, ent_left, ent_col_gap)
+
+    def _on_page_target_selected(self, label: str) -> None:
+        self._active_page_paper = self._paper_target_map.get(label, "A4")
+        self._sync_page_layout_card_ui()
+
+    def sync_paper_target_ui(self, paper_size: str) -> None:
+        """Align the page-layout card editor tab with the selected paper size (A4 or Letter)."""
+        target = "Letter" if str(paper_size).strip().lower() == "letter" else "A4"
+        self._active_page_paper = target
+        if hasattr(self, "paper_target_segment"):
+            self.paper_target_segment.set("Letter (4 tem)" if target == "Letter" else "A4 (6 tem)")
+        self._sync_page_layout_card_ui()
+
+    def _sync_page_layout_card_ui(self) -> None:
+        paper = getattr(self, "_active_page_paper", "A4")
+        if hasattr(self, "_a4_inputs_frame") and hasattr(self, "_letter_inputs_frame"):
+            if paper == "Letter":
+                self._a4_inputs_frame.grid_remove()
+                self._letter_inputs_frame.grid(row=3, column=0, columnspan=2, sticky="ew", padx=10, pady=2)
+            else:
+                self._letter_inputs_frame.grid_remove()
+                self._a4_inputs_frame.grid(row=3, column=0, columnspan=2, sticky="ew", padx=10, pady=2)
+
+        if hasattr(self, "a4_preset_menu") and hasattr(self, "_preset_choices_by_paper"):
+            choices = list(self._preset_choices_by_paper[paper].keys())
+            self.a4_preset_menu.configure(values=choices)
+            preset_var = self.app_state.letter_preset_var if paper == "Letter" else self.app_state.a4_preset_var
+            cur_preset = preset_var.get()
+            label_map = self._preset_labels_by_paper[paper]
+            self.a4_preset_menu.set(label_map.get(cur_preset, "Tùy chỉnh thông số (mm)"))
+
+        if hasattr(self, "btn_apply_a4_layout"):
+            btn_text = "📐 Áp dụng & Lưu dàn trang Letter" if paper == "Letter" else "📐 Áp dụng & Lưu dàn trang A4"
+            self.btn_apply_a4_layout.configure(text=btn_text)
+
+        self._sync_a4_summary_label()
+
+    def _on_a4_preset_selected(self, label: str) -> None:
+        paper = getattr(self, "_active_page_paper", "A4")
+        preset_key = self._preset_choices_by_paper[paper].get(label, "custom")
+        if paper == "Letter":
+            self.app_state.letter_preset_var.set(preset_key)
+            if preset_key in LETTER_PAGE_LAYOUT_PRESETS:
+                preset = LETTER_PAGE_LAYOUT_PRESETS[preset_key]
+                self.app_state.letter_top_margin_mm_var.set(str(preset["letter_top_margin_mm"]))
+                self.app_state.letter_row_gap_mm_var.set(str(preset["letter_row_gap_mm"]))
+                self.app_state.letter_left_margin_mm_var.set(str(preset["letter_left_margin_mm"]))
+                self.app_state.letter_column_gap_mm_var.set(str(preset["letter_column_gap_mm"]))
+        else:
+            self.app_state.a4_preset_var.set(preset_key)
+            if preset_key in A4_PAGE_LAYOUT_PRESETS:
+                preset = A4_PAGE_LAYOUT_PRESETS[preset_key]
+                self.app_state.a4_top_margin_mm_var.set(str(preset["a4_top_margin_mm"]))
+                self.app_state.a4_row_gap_mm_var.set(str(preset["a4_row_gap_mm"]))
+                self.app_state.a4_left_margin_mm_var.set(str(preset["a4_left_margin_mm"]))
+                self.app_state.a4_column_gap_mm_var.set(str(preset["a4_column_gap_mm"]))
+        self._sync_a4_summary_label()
+        if preset_key != "custom":
+            self._on_apply_a4_page_layout()
+
+    def _sync_a4_summary_label(self) -> None:
+        if not hasattr(self, "lbl_a4_summary"):
+            return
+        slip_w_mm = EDI_LABEL_WIDTH / PT_PER_MM
+        slip_h_mm = EDI_LABEL_HEIGHT / PT_PER_MM
+        paper = getattr(self, "_active_page_paper", "A4")
+        try:
+            if paper == "Letter":
+                checked = validate_letter_page_layout(
+                    {
+                        "letter_top_margin_mm": self.app_state.letter_top_margin_mm_var.get(),
+                        "letter_row_gap_mm": self.app_state.letter_row_gap_mm_var.get(),
+                        "letter_left_margin_mm": self.app_state.letter_left_margin_mm_var.get(),
+                        "letter_column_gap_mm": self.app_state.letter_column_gap_mm_var.get(),
+                    }
+                )
+                bottom_mm = checked["letter_bottom_margin_mm"]
+                right_mm = checked["letter_right_margin_mm"]
+                paper_desc = "Letter 4 tem (2×2)"
+            else:
+                checked = validate_a4_page_layout(
+                    {
+                        "a4_top_margin_mm": self.app_state.a4_top_margin_mm_var.get(),
+                        "a4_row_gap_mm": self.app_state.a4_row_gap_mm_var.get(),
+                        "a4_left_margin_mm": self.app_state.a4_left_margin_mm_var.get(),
+                        "a4_column_gap_mm": self.app_state.a4_column_gap_mm_var.get(),
+                    }
+                )
+                bottom_mm = checked["a4_bottom_margin_mm"]
+                right_mm = checked["a4_right_margin_mm"]
+                paper_desc = "A4 6 tem (2×3)"
+            self.lbl_a4_summary.configure(
+                text=(
+                    f"{paper_desc} · Cỡ tem: {slip_w_mm:.1f} × {slip_h_mm:.1f} mm (QR giữ nguyên 35.3 mm).\n"
+                    f"Lề dưới còn: {bottom_mm:.2f} mm · Lề phải còn: {right_mm:.2f} mm."
+                ),
+                text_color=("gray40", "gray60"),
+            )
+        except ValueError as exc:
+            self.lbl_a4_summary.configure(text=f"⚠️ {exc}", text_color=("#DC2626", "#FCA5A5"))
+
+    def _on_apply_a4_page_layout(self) -> None:
+        if hasattr(self.controller, "apply_page_layout_settings"):
+            self.controller.apply_page_layout_settings(paper_size=getattr(self, "_active_page_paper", "A4"))
+        self._sync_a4_summary_label()
+
     def _nudge(self, x_dir: int, y_dir: int) -> None:
         try:
             step = float(self.step_size_var.get())
@@ -365,3 +628,4 @@ class LayoutTabPanel(ctk.CTkFrame):
                 text="[Ô trống]" if is_hide_pkg else "[In 001/003]",
                 text_color=("#059669", "#34D399") if is_hide_pkg else ("gray50", "gray50"),
             )
+        self._sync_page_layout_card_ui()

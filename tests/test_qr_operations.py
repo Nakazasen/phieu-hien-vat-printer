@@ -143,12 +143,39 @@ def test_qr_payload_exact_129_characters_and_122_prefix():
     assert payload[35:60] == "3W2ND25350 01            "
     # 60..72 (Carton Qty 12): 000000020000
     assert payload[60:72] == "000000020000"
-    # 72..98 (Lot 26): 26 spaces
-    assert payload[72:98] == " " * 26
-    # 98..122 (Space 24): 24 spaces
-    assert payload[98:122] == " " * 24
+    # 72..97 (Lot 25): 25 spaces
+    assert payload[72:97] == " " * 25
+    # 97..122 (Space 25): 25 spaces
+    assert payload[97:122] == " " * 25
     # 122..129 (Box 7): "001/003"
     assert payload[122:129] == "001/003"
+
+
+def test_qr_lot_field_strict_25_plus_25_boundary():
+    """Verify lot field truncates strictly at 25 chars and does not bleed into/from reserved index 97."""
+    long_lot = "1234567890123456789012345X"  # 26 chars; 'X' must be truncated
+    rec = create_record(
+        row_number=1,
+        item_code="3W2ND25350",
+        item_name="COVER REAR",
+        carton_qty="20",
+        total_qty="20",
+        po="1126021101",
+        po_detail="00010",
+        po_sub="+001",
+        box="001/001",
+        rev="01",
+        lot=long_lot,
+    )
+    payload = rec.qr_payload
+    assert len(payload) == 129
+    assert payload[72:97] == "1234567890123456789012345"
+    assert payload[97:122] == " " * 25
+
+    # Non-space char placed in reserved slot [97] must not contaminate parsed lot
+    qr_with_reserved_marker = payload[:97] + "Z" + (" " * 24) + "001/001"
+    parsed = parse_qr_payload(qr_with_reserved_marker)
+    assert parsed.lot == "1234567890123456789012345"
 
 
 def test_qr_decode_roundtrip_accuracy():
@@ -461,8 +488,8 @@ def test_parse_qr_payload_non_numeric_revision_fallback():
     # Construct QR with invalid/non-numeric rev "XX" and "00"
     base_122 = (
         "112608180100010+001    000000020000PART-ABC-99 XX           000000020000"
-        + " " * 26
-        + " " * 24
+        + " " * 25
+        + " " * 25
     )
     parsed = parse_qr_payload(base_122 + "001/001")
     assert parsed.rev == "01"
@@ -471,8 +498,8 @@ def test_parse_qr_payload_non_numeric_revision_fallback():
     # Rev "00" (invalid) falls back to "01"
     base_zero_rev = (
         "112608180100010+001    000000020000PART-ABC-99 00           000000020000"
-        + " " * 26
-        + " " * 24
+        + " " * 25
+        + " " * 25
     )
     parsed_zero = parse_qr_payload(base_zero_rev + "001/001")
     assert parsed_zero.rev == "01"
@@ -481,8 +508,8 @@ def test_parse_qr_payload_non_numeric_revision_fallback():
 def test_parse_qr_payload_malformed_box_fallback():
     base_122 = (
         "112608180100010+001    000000020000PART-ABC-99 02           000000020000"
-        + " " * 26
-        + " " * 24
+        + " " * 25
+        + " " * 25
     )
     # Box segment with non-numeric text
     parsed_bad_text = parse_qr_payload(base_122 + "INVALID")
@@ -642,8 +669,8 @@ def test_parse_qr_payload_legacy_reconciliation():
     # Legacy slip with 3 boxes and total 60, where old software printed 60 in both slots:
     legacy_repeated_qr = (
         "112608180100010+001    0000000600003W2ND25350 01            000000060000"
-        + (" " * 26)
-        + (" " * 24)
+        + (" " * 25)
+        + (" " * 25)
         + "001/003"
     )
     parsed = parse_qr_payload(legacy_repeated_qr)
@@ -653,8 +680,8 @@ def test_parse_qr_payload_legacy_reconciliation():
     # Single-box slip where total and carton are both 50 (multiplier 1): remains 50
     single_box_qr = (
         "112608180100010+001    0000000500003W2ND25350 01            000000050000"
-        + (" " * 26)
-        + (" " * 24)
+        + (" " * 25)
+        + (" " * 25)
         + "001/001"
     )
     parsed_single = parse_qr_payload(single_box_qr)

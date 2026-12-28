@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 MANIFEST_SCHEMA = 1
-MAX_MANIFEST_BYTES = 1024 * 1024
+MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 MAX_ARTIFACT_BYTES = 512 * 1024 * 1024
 
 
@@ -139,3 +139,33 @@ def safe_extract_package(package_path: str | os.PathLike[str], destination: str 
     except Exception:
         shutil.rmtree(target, ignore_errors=True)
         raise
+
+
+def read_manifest_file(
+    manifest_path: str | Path,
+    *,
+    expected_sha256: str | None = None,
+    expected_size: int | None = None,
+) -> dict[str, Any]:
+    """Read and validate an external manifest JSON with optional size and SHA-256 checks."""
+    path = Path(manifest_path)
+    if not path.is_file():
+        raise ArtifactVerificationError(f"Không tìm thấy file manifest: {path}")
+    try:
+        actual_size = path.stat().st_size
+    except OSError as exc:
+        raise ArtifactVerificationError(f"Không kiểm tra được dung lượng manifest: {path}") from exc
+    if actual_size <= 0 or actual_size > MAX_MANIFEST_BYTES:
+        raise ArtifactVerificationError(f"Kích thước file manifest vượt giới hạn: {actual_size}")
+    if expected_size is not None and actual_size != expected_size:
+        raise ArtifactVerificationError(f"Kích thước manifest không khớp: {actual_size} != {expected_size}")
+    if expected_sha256 is not None:
+        actual_digest = sha256_file(path)
+        if actual_digest != str(expected_sha256).casefold():
+            raise ArtifactVerificationError("SHA-256 của file manifest không khớp")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ArtifactVerificationError(f"Manifest không đọc được dạng JSON: {path}") from exc
+    validate_manifest(payload)
+    return payload

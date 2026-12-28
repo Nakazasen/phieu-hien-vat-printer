@@ -10,6 +10,11 @@ from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
+from core.access_control import (
+    ROLE_SUPER_ADMIN,
+    detect_os_machine_name,
+    detect_os_windows_username,
+)
 from core.error_logger import log_error_event
 from core.part_master import (
     InspectionCSVData,
@@ -43,6 +48,8 @@ from core.slip_printer_engine import (
     read_records,
     save_layout_config,
     update_layout_item,
+    validate_a4_page_layout,
+    validate_letter_page_layout,
     validate_records,
     validate_revision,
 )
@@ -50,6 +57,7 @@ from ui.app_state import AppState
 from updater.app_updates import (
     ApplicationUpdateError,
     application_install_root,
+    install_delta_or_full_update,
     install_update,
 )
 from updater.update_delivery import (
@@ -133,9 +141,20 @@ class AppController:
                 if self.view and hasattr(self.view, "sidebar"):
                     self.view.sidebar.sync_paper_size_ui()
                 if self.view and hasattr(self.view, "data_tab"):
+                    if hasattr(self.view.data_tab, "sync_sheet_spacing_badge"):
+                        self.view.data_tab.sync_sheet_spacing_badge()
                     self.view.data_tab.set_records(select_index=self.app_state.selected_record_index)
                 if self.view:
-                    self.view.append_log("Đã chọn khổ giấy: Letter (In 4 tem/trang, 100% không co hình, khe hở 5.0mm).")
+                    if hasattr(self.view, "layout_tab") and hasattr(self.view.layout_tab, "sync_paper_target_ui"):
+                        self.view.layout_tab.sync_paper_target_ui("Letter")
+                    self.view.refresh_preview_image()
+                    l_row = getattr(self.app_state, "letter_row_gap_mm_var", None)
+                    l_col = getattr(self.app_state, "letter_column_gap_mm_var", None)
+                    row_txt = l_row.get() if l_row is not None else "20.0"
+                    col_txt = l_col.get() if l_col is not None else "13.0"
+                    self.view.append_log(
+                        f"Đã chọn khổ giấy: Letter (In 4 tem/trang · cỡ tem 90 mm · khe hàng {row_txt} mm · khe cột {col_txt} mm)."
+                    )
 
             def _on_cancel() -> None:
                 self.app_state.paper_size_var.set("A4")
@@ -157,9 +176,20 @@ class AppController:
             if self.view and hasattr(self.view, "sidebar"):
                 self.view.sidebar.sync_paper_size_ui()
             if self.view and hasattr(self.view, "data_tab"):
+                if hasattr(self.view.data_tab, "sync_sheet_spacing_badge"):
+                    self.view.data_tab.sync_sheet_spacing_badge()
                 self.view.data_tab.set_records(select_index=self.app_state.selected_record_index)
             if self.view:
-                self.view.append_log("Đã chọn khổ giấy: A4 chuẩn (In 6 tem/trang, 100% không co hình, khe hở 5.0mm).")
+                if hasattr(self.view, "layout_tab") and hasattr(self.view.layout_tab, "sync_paper_target_ui"):
+                    self.view.layout_tab.sync_paper_target_ui("A4")
+                self.view.refresh_preview_image()
+                a4_row = getattr(self.app_state, "a4_row_gap_mm_var", None)
+                a4_col = getattr(self.app_state, "a4_column_gap_mm_var", None)
+                row_txt = a4_row.get() if a4_row is not None else "8.5"
+                col_txt = a4_col.get() if a4_col is not None else "8.0"
+                self.view.append_log(
+                    f"Đã chọn khổ giấy: A4 chuẩn (In 6 tem/trang · cỡ tem 90 mm · khe hàng {row_txt} mm · khe cột {col_txt} mm)."
+                )
 
     def is_tutorial_seen(self) -> bool:
         """Return True if the user has completed or seen the tutorial."""
@@ -375,6 +405,12 @@ class AppController:
         }
 
     def add_record(self) -> None:
+        raw_code = self.app_state.item_code_var.get().strip().upper()
+        if not self._enforce_manual_entry_gate(
+            item_code=raw_code,
+            missing_from_5000pj=(getattr(self.app_state, "cav_source", "none") != "csv"),
+        ):
+            return
         try:
             item_code = self.app_state.item_code_var.get().strip()
             item_name = self.app_state.item_name_var.get().strip()
@@ -566,6 +602,12 @@ class AppController:
                 self.view.set_records(self.app_state.records, select_index=len(self.app_state.records) - 1)
 
     def update_selected_record(self) -> None:
+        raw_code = self.app_state.item_code_var.get().strip().upper()
+        if not self._enforce_manual_entry_gate(
+            item_code=raw_code,
+            missing_from_5000pj=(getattr(self.app_state, "cav_source", "none") != "csv"),
+        ):
+            return
         if not self.app_state.records:
             messagebox.showwarning(
                 APP_TITLE,
@@ -951,33 +993,220 @@ class AppController:
             msg = f"Đã lưu tùy chọn tem: [SL: {'Chỉ in 1 thùng' if is_hide_total else 'In kèm tổng SL'}] | [PACKAGE QTY: {'Ẩn' if is_hide_pkg else 'Hiện'}]"
             self.view.append_log(msg)
 
+    def _sync_page_layout_vars_from_config(self) -> None:
+        """Populate page-layout StringVars for both A4 and Letter from layout_config."""
+        page_layout = self.app_state.layout_config.get("page_layout", {})
+        if hasattr(self.app_state, "a4_preset_var"):
+            self.app_state.a4_preset_var.set(str(page_layout.get("a4_preset", "balanced_cut")))
+            self.app_state.a4_top_margin_mm_var.set(str(page_layout.get("a4_top_margin_mm", 5.0)))
+            self.app_state.a4_row_gap_mm_var.set(str(page_layout.get("a4_row_gap_mm", 8.5)))
+            self.app_state.a4_left_margin_mm_var.set(str(page_layout.get("a4_left_margin_mm", 4.65)))
+            self.app_state.a4_column_gap_mm_var.set(str(page_layout.get("a4_column_gap_mm", 8.0)))
+        if hasattr(self.app_state, "letter_preset_var"):
+            self.app_state.letter_preset_var.set(str(page_layout.get("letter_preset", "balanced_cut")))
+            self.app_state.letter_top_margin_mm_var.set(str(page_layout.get("letter_top_margin_mm", 39.7)))
+            self.app_state.letter_row_gap_mm_var.set(str(page_layout.get("letter_row_gap_mm", 20.0)))
+            self.app_state.letter_left_margin_mm_var.set(str(page_layout.get("letter_left_margin_mm", 5.1)))
+            self.app_state.letter_column_gap_mm_var.set(str(page_layout.get("letter_column_gap_mm", 13.0)))
+        if hasattr(self.app_state, "draw_cut_guides_var"):
+            self.app_state.draw_cut_guides_var.set(bool(page_layout.get("draw_cut_guides", True)))
+
     def reload_layout_config(self) -> None:
         self.app_state.layout_config = load_layout_config(self.app_state.layout_path)
         opts = self.app_state.layout_config.get("options", {})
         self.app_state.opt_hide_total_qty_var.set(bool(opts.get("hide_total_qty_on_slip", True)))
         self.app_state.opt_hide_package_qty_var.set(bool(opts.get("hide_package_qty_box", True)))
+        self._sync_page_layout_vars_from_config()
         if self.view:
             self.view.refresh_layout_tree()
             if hasattr(self.view, "layout_tab") and hasattr(self.view.layout_tab, "sync_option_ui"):
                 self.view.layout_tab.sync_option_ui()
+            if hasattr(self.view, "data_tab") and hasattr(self.view.data_tab, "sync_sheet_spacing_badge"):
+                self.view.data_tab.sync_sheet_spacing_badge()
             self.view.refresh_preview_image()
             self.view.append_log("Đã nạp lại cấu hình bố cục từ tệp.")
+
+    def _current_user_profile(self) -> dict | None:
+        profile = getattr(self.app_state, "current_user_profile", None)
+        if profile is None and hasattr(self.app_state, "access_registry"):
+            profile = self.app_state.access_registry.resolve_user()
+            self.app_state.current_user_profile = profile
+        return profile
+
+    def _enforce_print_gate(self) -> bool:
+        if not getattr(self.app_state, "enforce_access_control", False):
+            return True
+        profile = self._current_user_profile()
+        decision = self.app_state.access_registry.check_print_permission(
+            profile, machine_name=detect_os_machine_name()
+        )
+        if not decision.allowed:
+            self.app_state.access_registry.append_audit(
+                "PRINT_BLOCKED",
+                actor_username=detect_os_windows_username(),
+                actor_machine=detect_os_machine_name(),
+                department=str((profile or {}).get("department", "")),
+                detail=decision.reason,
+            )
+            messagebox.showerror(APP_TITLE, decision.reason)
+            return False
+        return True
+
+    def _enforce_manual_entry_gate(self, *, item_code: str, missing_from_5000pj: bool) -> bool:
+        if not getattr(self.app_state, "enforce_access_control", False):
+            return True
+        profile = self._current_user_profile()
+        has_5000pj = self.is_inspection_source_available()
+        decision = self.app_state.access_registry.check_manual_entry_permission(
+            profile,
+            has_5000pj_access=has_5000pj,
+            missing_from_5000pj=missing_from_5000pj,
+        )
+        if not decision.allowed:
+            self.app_state.access_registry.append_audit(
+                "MANUAL_ENTRY_BLOCKED",
+                actor_username=detect_os_windows_username(),
+                actor_machine=detect_os_machine_name(),
+                department=str((profile or {}).get("department", "")),
+                target_account=item_code,
+                detail=decision.reason,
+            )
+            messagebox.showwarning(APP_TITLE, decision.reason)
+            return False
+        if decision.mode == "manual_allowed":
+            self.app_state.access_registry.append_audit(
+                "MANUAL_ENTRY_USED",
+                actor_username=detect_os_windows_username(),
+                actor_machine=detect_os_machine_name(),
+                department=str((profile or {}).get("department", "")),
+                target_account=item_code,
+                detail=f"Nhập tay ngoài 5000PJ được cấp phép (role={(profile or {}).get('role', '')})",
+            )
+        return True
 
     def reset_layout_config(self) -> None:
         self.app_state.layout_config = get_default_layout_config()
         opts = self.app_state.layout_config.get("options", {})
         self.app_state.opt_hide_total_qty_var.set(bool(opts.get("hide_total_qty_on_slip", True)))
         self.app_state.opt_hide_package_qty_var.set(bool(opts.get("hide_package_qty_box", True)))
+        self._sync_page_layout_vars_from_config()
         save_layout_config(self.app_state.layout_config, self.app_state.layout_path)
         if self.view:
             self.view.refresh_layout_tree()
             if hasattr(self.view, "layout_tab") and hasattr(self.view.layout_tab, "sync_option_ui"):
                 self.view.layout_tab.sync_option_ui()
+            if hasattr(self.view, "data_tab") and hasattr(self.view.data_tab, "sync_sheet_spacing_badge"):
+                self.view.data_tab.sync_sheet_spacing_badge()
             self.view.refresh_preview_image()
-            self.view.append_log("Đã khôi phục bố cục mặc định.")
+            self.view.append_log("Đã khôi phục bố cục mặc định (A4 6 tem 8.5/8.0 mm · Letter 4 tem 20.0/13.0 mm).")
+
+    def apply_page_layout_settings(self, paper_size: str | None = None) -> None:
+        """Validate, persist, and re-preview A4 (6-slip) or Letter (4-slip) margins and cutting gaps."""
+        active_paper = (
+            paper_size
+            or (self.app_state.paper_size_var.get() if hasattr(self.app_state, "paper_size_var") else "A4")
+        )
+        is_letter = str(active_paper).strip().lower() == "letter"
+        existing_page_layout = dict(self.app_state.layout_config.get("page_layout", {}))
+
+        try:
+            if is_letter:
+                validated_active = validate_letter_page_layout(
+                    {
+                        "letter_top_margin_mm": (
+                            self.app_state.letter_top_margin_mm_var.get()
+                            if hasattr(self.app_state, "letter_top_margin_mm_var")
+                            else existing_page_layout.get("letter_top_margin_mm", 39.7)
+                        ),
+                        "letter_row_gap_mm": (
+                            self.app_state.letter_row_gap_mm_var.get()
+                            if hasattr(self.app_state, "letter_row_gap_mm_var")
+                            else existing_page_layout.get("letter_row_gap_mm", 20.0)
+                        ),
+                        "letter_left_margin_mm": (
+                            self.app_state.letter_left_margin_mm_var.get()
+                            if hasattr(self.app_state, "letter_left_margin_mm_var")
+                            else existing_page_layout.get("letter_left_margin_mm", 5.1)
+                        ),
+                        "letter_column_gap_mm": (
+                            self.app_state.letter_column_gap_mm_var.get()
+                            if hasattr(self.app_state, "letter_column_gap_mm_var")
+                            else existing_page_layout.get("letter_column_gap_mm", 13.0)
+                        ),
+                    }
+                )
+                validated_other = validate_a4_page_layout(existing_page_layout)
+                a4_preset = str(existing_page_layout.get("a4_preset", "balanced_cut") or "balanced_cut")
+                letter_preset = (
+                    self.app_state.letter_preset_var.get().strip()
+                    if hasattr(self.app_state, "letter_preset_var")
+                    else "balanced_cut"
+                ) or "custom"
+                validated_a4, validated_letter = validated_other, validated_active
+            else:
+                validated_active = validate_a4_page_layout(
+                    {
+                        "a4_top_margin_mm": self.app_state.a4_top_margin_mm_var.get(),
+                        "a4_row_gap_mm": self.app_state.a4_row_gap_mm_var.get(),
+                        "a4_left_margin_mm": self.app_state.a4_left_margin_mm_var.get(),
+                        "a4_column_gap_mm": self.app_state.a4_column_gap_mm_var.get(),
+                    }
+                )
+                validated_other = validate_letter_page_layout(existing_page_layout)
+                a4_preset = self.app_state.a4_preset_var.get().strip() or "custom"
+                letter_preset = str(existing_page_layout.get("letter_preset", "balanced_cut") or "balanced_cut")
+                validated_a4, validated_letter = validated_active, validated_other
+        except ValueError as exc:
+            messagebox.showwarning(APP_TITLE, str(exc))
+            return
+
+        self.app_state.layout_config["page_layout"] = {
+            "a4_preset": a4_preset,
+            "a4_top_margin_mm": validated_a4["a4_top_margin_mm"],
+            "a4_row_gap_mm": validated_a4["a4_row_gap_mm"],
+            "a4_left_margin_mm": validated_a4["a4_left_margin_mm"],
+            "a4_column_gap_mm": validated_a4["a4_column_gap_mm"],
+            "letter_preset": letter_preset,
+            "letter_top_margin_mm": validated_letter["letter_top_margin_mm"],
+            "letter_row_gap_mm": validated_letter["letter_row_gap_mm"],
+            "letter_left_margin_mm": validated_letter["letter_left_margin_mm"],
+            "letter_column_gap_mm": validated_letter["letter_column_gap_mm"],
+            "draw_cut_guides": bool(self.app_state.draw_cut_guides_var.get()),
+        }
+        save_layout_config(self.app_state.layout_config, self.app_state.layout_path)
+
+        if is_letter:
+            status_msg = (
+                f"Đã lưu dàn trang Letter: Khe hàng {validated_letter['letter_row_gap_mm']} mm · "
+                f"Khe cột {validated_letter['letter_column_gap_mm']} mm."
+            )
+            log_msg = (
+                f"Đã áp dụng dàn trang Letter: Lề trên {validated_letter['letter_top_margin_mm']} mm, "
+                f"Khe hàng {validated_letter['letter_row_gap_mm']} mm, Lề trái {validated_letter['letter_left_margin_mm']} mm, "
+                f"Khe cột {validated_letter['letter_column_gap_mm']} mm."
+            )
+        else:
+            status_msg = (
+                f"Đã lưu dàn trang A4: Khe hàng {validated_a4['a4_row_gap_mm']} mm · "
+                f"Khe cột {validated_a4['a4_column_gap_mm']} mm."
+            )
+            log_msg = (
+                f"Đã áp dụng dàn trang A4: Lề trên {validated_a4['a4_top_margin_mm']} mm, "
+                f"Khe hàng {validated_a4['a4_row_gap_mm']} mm, Lề trái {validated_a4['a4_left_margin_mm']} mm, "
+                f"Khe cột {validated_a4['a4_column_gap_mm']} mm."
+            )
+
+        self.app_state.status_var.set(status_msg)
+        if self.view:
+            if hasattr(self.view, "data_tab") and hasattr(self.view.data_tab, "sync_sheet_spacing_badge"):
+                self.view.data_tab.sync_sheet_spacing_badge()
+            self.view.refresh_preview_image()
+            self.view.append_log(log_msg)
 
     # --- TIẾN TRÌNH GENERATE ---
     def start_generation(self) -> None:
+        if not self._enforce_print_gate():
+            return
         if hasattr(self.app_state, "split_cav_var") and self.app_state.split_cav_var.get() and not self.app_state.selected_cavs:
             messagebox.showerror(
                 APP_TITLE,
@@ -1010,6 +1239,23 @@ class AppController:
                 "- Nếu thiếu PDF mẫu: Vui lòng chọn tệp template.pdf hợp lệ tại thanh bên trái.",
             )
             return
+
+        if getattr(self.app_state, "enforce_access_control", False):
+            profile = self._current_user_profile()
+            allow_manual = bool(
+                profile
+                and (
+                    profile.get("role") == ROLE_SUPER_ADMIN
+                    or (profile.get("permissions") or {}).get("allow_manual_entry", False)
+                )
+            )
+            if not allow_manual:
+                has_5000pj = self.is_inspection_source_available()
+                for code in {r.item_code.strip().upper() for r in records_snapshot if r.item_code.strip()}:
+                    _, _, src = self.resolve_cav_for_item(code) if has_5000pj else ([], None, "offline")
+                    if not has_5000pj or src != "csv":
+                        if not self._enforce_manual_entry_gate(item_code=code, missing_from_5000pj=True):
+                            return
 
         records_snapshot, previously_exported, repeated_in_list = self._filter_new_records(records_snapshot)
         skipped_count = previously_exported + repeated_in_list
@@ -1186,6 +1432,14 @@ class AppController:
 
         removed_count = before_count - len(remaining)
         self.app_state.records = remaining
+        profile = self._current_user_profile()
+        if profile and profile.get("account_key"):
+            try:
+                self.app_state.access_registry.record_print_usage(
+                    str(profile["account_key"]), slips_count=record_count
+                )
+            except Exception:  # noqa: BLE001
+                pass
         self._last_auto_po = None
         if not remaining and not getattr(self.app_state, "manual_po_override", False):
             self.app_state.po_var.set("")
@@ -1257,14 +1511,15 @@ class AppController:
 
         def worker() -> None:
             try:
-                package_path = fetch_update(self.app_state.paths, candidate)
-                state_data = install_update(
-                    package_path,
+                current_ver = current_release_version(self.app_state.paths)
+                state_data, stats = install_delta_or_full_update(
+                    candidate,
                     app_root,
                     self.app_state.paths,
-                    current_version=current_release_version(self.app_state.paths),
+                    current_version=current_ver,
+                    defer_prune=True,
                 )
-                self.app_state.event_queue.put(("update_success", (state_data, app_root)))
+                self.app_state.event_queue.put(("update_success", (state_data, app_root, stats)))
             except Exception as exc:  # noqa: BLE001
                 self.app_state.event_queue.put(("update_error", (format_error_for_user(exc, 'tải hoặc cài đặt bản cập nhật'), False)))
 
@@ -1783,6 +2038,17 @@ class AppController:
 
         if self.view and hasattr(self.view, "data_tab") and hasattr(self.view.data_tab, "sync_cav_ui"):
             self.view.data_tab.sync_cav_ui()
+            if hasattr(self.view.data_tab, "sync_access_mode_ui") and getattr(self.app_state, "enforce_access_control", False):
+                profile = self._current_user_profile()
+                decision = self.app_state.access_registry.check_manual_entry_permission(
+                    profile,
+                    has_5000pj_access=inspection_online,
+                    missing_from_5000pj=(csv_data is None),
+                )
+                allow_ui_manual = (decision.mode == "manual_allowed") or bool(
+                    profile and (profile.get("role") == ROLE_SUPER_ADMIN or (profile.get("permissions") or {}).get("allow_manual_entry", False))
+                )
+                self.view.data_tab.sync_access_mode_ui(allow_manual=allow_ui_manual)
 
         if csv_data is not None:
             cav_display = format_cav_list(valid_cavs) or "Không có"
@@ -1848,13 +2114,28 @@ class AppController:
                     "👉 Vui lòng kiểm tra lại chính xác từng ký tự của Mã hàng đã nhập."
                 )
             else:
-                not_found_status = (
-                    f"❌ Không tìm thấy dữ liệu cho mã '{raw_code}'. Vui lòng kiểm tra lại Mã hàng hoặc nhập thủ công."
+                profile = self._current_user_profile()
+                allow_manual = bool(
+                    profile and (profile.get("role") == ROLE_SUPER_ADMIN or (profile.get("permissions") or {}).get("allow_manual_entry", False))
                 )
-                popup_msg = (
-                    f"Không tìm thấy dữ liệu cho mã '{raw_code}'.\n\n"
-                    "👉 Vui lòng kiểm tra lại kết nối tới thư mục Inspection_data hoặc nhập thủ công."
-                )
+                if not getattr(self.app_state, "enforce_access_control", False) or allow_manual:
+                    not_found_status = (
+                        f"✏️ Chế độ nhập tay được cấp phép (Ngoài 5000PJ) — sẵn sàng nhập tay cho mã '{raw_code}'."
+                        if getattr(self.app_state, "enforce_access_control", False)
+                        else f"❌ Không tìm thấy dữ liệu cho mã '{raw_code}'. Vui lòng kiểm tra lại Mã hàng hoặc nhập thủ công."
+                    )
+                    popup_msg = (
+                        f"Không tìm thấy dữ liệu cho mã '{raw_code}'.\n\n"
+                        "👉 Vui lòng kiểm tra lại kết nối tới thư mục Inspection_data hoặc nhập thủ công."
+                    )
+                else:
+                    not_found_status = (
+                        f"🔒 Không kết nối được 5000PJ và tài khoản chưa được cấp quyền nhập tay cho mã '{raw_code}'."
+                    )
+                    popup_msg = (
+                        f"Không truy cập được dữ liệu gốc 5000PJ cho mã '{raw_code}' và tài khoản chưa có quyền nhập tay.\n\n"
+                        "👉 Liên hệ Super Admin PC0575 (KTCT) hoặc Admin PC1097 (CTLK)."
+                    )
             self.app_state.status_var.set(not_found_status)
             if self.view:
                 self.view.append_log(not_found_status)
@@ -1864,6 +2145,8 @@ class AppController:
     def save_part_master(self) -> None:
         """Validate and save/update part master record from Master tab."""
         code = self.app_state.master_item_code_var.get().strip().upper()
+        if not self._enforce_manual_entry_gate(item_code=code or "(MASTER)", missing_from_5000pj=True):
+            return
         name = self.app_state.master_item_name_var.get().strip()
         rev = self.app_state.master_rev_var.get().strip()
         cav_raw = self.app_state.master_cav_var.get().strip() if hasattr(self.app_state, "master_cav_var") else ""

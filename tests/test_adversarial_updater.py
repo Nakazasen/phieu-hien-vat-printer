@@ -560,3 +560,118 @@ class TestOfflineNetworkShareFallback:
         candidate, app_root, automatic = payload
         assert candidate is None
         assert automatic is True
+
+
+def test_adversarial_delta_security_tamper_traversal_and_full_fallback(tmp_path: Path, monkeypatch) -> None:
+    import hashlib
+    import shutil
+    import zipfile
+    import zlib
+    from updater.app_updates import install_delta_or_full_update
+    from updater.update_delivery import DeltaFallbackRequired, discover_update, fetch_delta_plan, save_update_config
+
+    app_root = tmp_path / "inst"
+    v1_dir = app_root / "apps" / "0.1.18"
+    v1_dir.mkdir(parents=True, exist_ok=True)
+    (v1_dir / "InPhieuHienVat.exe").write_bytes(b"EXE_SAME_1")
+    (v1_dir / "unchanged.pyc").write_bytes(b"ABCD1234")  # 8 bytes
+
+    def _inv(root: Path) -> list[dict]:
+        return [
+            {"path": p.relative_to(root).as_posix(), "sha256": hashlib.sha256(p.read_bytes()).hexdigest(), "size": p.stat().st_size}
+            for p in sorted(root.rglob("*")) if p.is_file() and p.name != "manifest.json"
+        ]
+
+    v1_m = {"schema": 1, "kind": "application", "id": "InPhieuHienVat", "version": "0.1.18", "min_app_version": "0.1.0", "entrypoint": "InPhieuHienVat.exe", "files": _inv(v1_dir)}
+    (v1_dir / "manifest.json").write_text(json.dumps(v1_m), encoding="utf-8")
+    (app_root / "current.json").write_text(
+        json.dumps({"schema": 1, "version": "0.1.18", "entrypoint": "InPhieuHienVat.exe", "manifest_sha256": hashlib.sha256((v1_dir / "manifest.json").read_bytes()).hexdigest()}),
+        encoding="utf-8",
+    )
+
+    # Prepare clean v0.1.19
+    v2_src = tmp_path / "v2_src"
+    v2_src.mkdir(parents=True, exist_ok=True)
+    (v2_src / "InPhieuHienVat.exe").write_bytes(b"EXE_SAME_1")
+    (v2_src / "unchanged.pyc").write_bytes(b"ABCD1234")
+    (v2_src / "changed.pyc").write_bytes(b"NEW_CODE")
+
+    release_share = tmp_path / "lan"
+    (release_share / "manifests").mkdir(parents=True, exist_ok=True)
+    v2_inv = _inv(v2_src)
+    v2_m = {"schema": 1, "kind": "application", "id": "InPhieuHienVat", "version": "0.1.19", "min_app_version": "0.1.10", "entrypoint": "InPhieuHienVat.exe", "files": v2_inv}
+    m_bytes = (json.dumps(v2_m, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+    m_rel = "manifests/InPhieuHienVat-0.1.19.manifest.json"
+    (release_share / m_rel).write_bytes(m_bytes)
+    cas_dir = release_share / "cas" / "sha256"
+    for item in v2_inv:
+        d = item["sha256"]
+        p = cas_dir / d[:2] / f"{d}.zlib"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(zlib.compress((v2_src / item["path"]).read_bytes()))
+
+    pkg = release_share / "InPhieuHienVat-0.1.19.phieuupdate"
+    with zipfile.ZipFile(pkg, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", m_bytes)
+        for item in v2_inv:
+            zf.write(v2_src / item["path"], item["path"])
+
+    (release_share / "latest.json").write_text(
+        json.dumps({"schema": 1, "channel": "pilot", "version": "0.1.19", "package": pkg.name, "sha256": hashlib.sha256(pkg.read_bytes()).hexdigest(), "size": pkg.stat().st_size, "notes": "adv"}),
+        encoding="utf-8",
+    )
+
+    bundle_dir = tmp_path / "b"
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    (bundle_dir / "release.json").write_text(json.dumps({"version": "0.1.18", "channel": "pilot"}), encoding="utf-8")
+    (bundle_dir / "update_sources.default.json").write_text(
+        json.dumps({"schema": 1, "startup_check": True, "sources": [{"type": "folder", "location": str(release_share), "enabled": True}]}),
+        encoding="utf-8",
+    )
+    (bundle_dir / "template.pdf").write_bytes(b"%PDF")
+    data_dir = tmp_path / "udata"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    paths = RuntimePaths(bundle_dir=bundle_dir, installation_dir=v1_dir, data_dir=data_dir, output_dir=tmp_path / "o", template_path=bundle_dir / "template.pdf", layout_path=data_dir / "l.json", registry_path=data_dir / "po.db")
+    save_update_config(paths, {"schema": 1, "startup_check": True, "sources": [{"type": "folder", "location": str(release_share), "enabled": True}]})
+    monkeypatch.setattr("updater.app_updates._run_health_check", lambda *a, **kw: None)
+
+    # 1. Path traversal in latest.delta.json is safely ignored (falls back to full candidate)
+    (release_share / "latest.delta.json").write_text(
+        json.dumps({
+            "schema": 1, "channel": "pilot", "version": "0.1.19", "min_app_version": "0.1.10",
+            "manifest_file": "../evil.json", "manifest_sha256": hashlib.sha256(m_bytes).hexdigest(),
+            "manifest_size": len(m_bytes), "cas_dir": "cas/sha256", "notes": "bad",
+        }),
+        encoding="utf-8",
+    )
+    cand_bad_delta = discover_update(paths, current_version="0.1.18")
+    assert cand_bad_delta is not None and cand_bad_delta.manifest_path is None
+
+    # Restore valid latest.delta.json
+    (release_share / "latest.delta.json").write_text(
+        json.dumps({
+            "schema": 1, "channel": "pilot", "version": "0.1.19", "min_app_version": "0.1.10",
+            "manifest_file": m_rel, "manifest_sha256": hashlib.sha256(m_bytes).hexdigest(),
+            "manifest_size": len(m_bytes), "cas_dir": "cas/sha256", "notes": "good",
+        }),
+        encoding="utf-8",
+    )
+    # 2. Tamper local unchanged.pyc with SAME size (8 bytes) -> must NOT reuse; must download clean from CAS
+    (v1_dir / "unchanged.pyc").write_bytes(b"TAMPERED")
+    cand = discover_update(paths, current_version="0.1.18")
+    assert cand is not None and cand.manifest_path is not None
+    plan = fetch_delta_plan(paths, cand, existing_roots=[v1_dir])
+    assert "unchanged.pyc" not in plan.reused_files
+    assert "unchanged.pyc" in plan.downloaded_files
+
+    # 3. Missing CAS blob (without prior cache) -> fetch_delta_plan raises DeltaFallbackRequired, and install_delta_or_full_update falls back cleanly to full .phieuupdate
+    shutil.rmtree(data_dir / ".updates" / "cas_cache", ignore_errors=True)
+    changed_hash = next(i["sha256"] for i in v2_inv if i["path"] == "changed.pyc")
+    (cas_dir / changed_hash[:2] / f"{changed_hash}.zlib").unlink()
+    with pytest.raises(DeltaFallbackRequired):
+        fetch_delta_plan(paths, cand, existing_roots=[v1_dir])
+
+    state, stats = install_delta_or_full_update(cand, app_root, paths, current_version="0.1.18")
+    assert stats["mode"] == "full"
+    assert state["version"] == "0.1.19"
+    assert (app_root / "apps" / "0.1.19" / "changed.pyc").read_bytes() == b"NEW_CODE"

@@ -81,14 +81,14 @@ class LetterWarningDialog(ctk.CTkToplevel):
         explanation_text = (
             "📌 NGUYÊN NHÂN KỸ THUẬT VÀ GIẢI PHÁP:\n\n"
             "1. Khổ A4 chuẩn (210 × 297 mm):\n"
-            "   • Chiều dài 297 mm vừa vặn cho 3 hàng tem (3 × 97.45 mm = 292.4 mm).\n"
-            "   • In đủ 6 tem / 1 tờ A4 (2 cột × 3 hàng) ở tỷ lệ 100% gốc, có khe hở dao dập 5.0 mm giữa 2 cột.\n\n"
+            "   • Chiều dài 297 mm vừa vặn cho 3 hàng tem 90.0 mm (3 × 90.0 = 270.0 mm).\n"
+            "   • In đủ 6 tem / 1 tờ A4 (2 cột × 3 hàng) ở tỷ lệ 100% gốc, khe hàng 8.5 mm · khe cột 8.0 mm.\n\n"
             "2. Khổ Letter (215.9 × 279.4 mm):\n"
             "   • Chiều dài chỉ có 279.4 mm (ngắn hơn A4 tới 17.6 mm).\n"
-            "   • Nếu in 3 hàng ở tỷ lệ 100% gốc (292.4 mm) thì hàng thứ 3 sẽ bị tràn ra ngoài đáy giấy 13.0 mm (máy in cắt mất chân tem).\n\n"
+            "   • Nếu cố xếp 3 hàng (270.0 mm) thì tổng khoảng hở cả tờ chỉ còn 9.4 mm, không đủ khe dao cắt bàn và lề máy in.\n\n"
             "3. Giải pháp tự động khi chọn Letter:\n"
-            "   • Phần mềm TUYỆT ĐỐI KHÔNG CO HÌNH (bảo toàn 100% kích thước tem gốc cho Oricon và máy quét XNHH).\n"
-            "   • Tự động xếp 4 tem / 1 trang (2 cột × 2 hàng), duy trì khoảng hở dao dập 5.0 mm cả chiều dọc và chiều ngang.\n"
+            "   • Phần mềm TUYỆT ĐỐI KHÔNG CO HÌNH (bảo toàn 100% kích thước tem gốc 96.35 × 90.0 mm cho Oricon và XNHH).\n"
+            "   • Tự động xếp 4 tem / 1 trang (2 cột × 2 hàng) với khe hàng 20.0 mm và khe cột 13.0 mm (cắt cực kỳ rộng rãi, có thể tùy chỉnh thêm tại Tab Layout).\n"
             "   • Số trang in trên Letter sẽ được tính theo công thức: ⌈Số tem / 4⌉."
         )
 

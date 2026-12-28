@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -103,6 +104,31 @@ def _validate_app_dist(root: Path) -> None:
         raise RuntimeError("Bundle app thiếu file bắt buộc:\n- " + "\n- ".join(missing))
 
 
+UNUSED_APP_EXCLUDES = [
+    "pytest",
+    "_pytest",
+    "PyQt5",
+    "PyQt6",
+    "PySide2",
+    "PySide6",
+    "pyarrow",
+    "pandas",
+    "matplotlib",
+]
+
+UNUSED_LAUNCHER_EXCLUDES = [
+    *UNUSED_APP_EXCLUDES,
+    "sv_ttk",
+    "customtkinter",
+    "reportlab",
+    "fitz",
+    "pymupdf",
+    "PIL",
+    "openpyxl",
+    "qrcode",
+]
+
+
 def _run_pyinstaller(
     script: Path,
     name: str,
@@ -110,6 +136,9 @@ def _run_pyinstaller(
     add_data: list[Path],
     console: bool,
     icon: Path,
+    noarchive: bool = False,
+    exclude_modules: list[str] | None = None,
+    include_app_hooks: bool = True,
 ) -> Path:
     arguments = [
         sys.executable,
@@ -117,6 +146,7 @@ def _run_pyinstaller(
         "PyInstaller",
         "--noconfirm",
         "--clean",
+        "--noupx",
         "--onedir",
         "--name",
         name,
@@ -128,23 +158,32 @@ def _run_pyinstaller(
         str(PROJECT_ROOT / "build" / "specs"),
         "--icon",
         str(icon),
-        "--collect-data",
-        "sv_ttk",
-        "--collect-submodules",
-        "reportlab.graphics.barcode",
-        "--hidden-import",
-        "reportlab.graphics.barcode.code128",
-        "--hidden-import",
-        "reportlab.graphics.barcode.code93",
-        "--hidden-import",
-        "reportlab.graphics.barcode.common",
-        "--hidden-import",
-        "reportlab.graphics.barcode.eanbc",
-        "--hidden-import",
-        "reportlab.graphics.barcode.usps",
-        "--hidden-import",
-        "reportlab.graphics.barcode.widgets",
     ]
+    if noarchive:
+        arguments.extend(["--debug", "noarchive"])
+    for mod in exclude_modules or []:
+        arguments.extend(["--exclude-module", mod])
+    if include_app_hooks:
+        arguments.extend(
+            [
+                "--collect-data",
+                "sv_ttk",
+                "--collect-submodules",
+                "reportlab.graphics.barcode",
+                "--hidden-import",
+                "reportlab.graphics.barcode.code128",
+                "--hidden-import",
+                "reportlab.graphics.barcode.code93",
+                "--hidden-import",
+                "reportlab.graphics.barcode.common",
+                "--hidden-import",
+                "reportlab.graphics.barcode.eanbc",
+                "--hidden-import",
+                "reportlab.graphics.barcode.usps",
+                "--hidden-import",
+                "reportlab.graphics.barcode.widgets",
+            ]
+        )
     arguments.append("--console" if console else "--windowed")
     for path in add_data:
         if path.is_dir():
@@ -168,11 +207,20 @@ def build_application() -> Path:
     ]
     if (PROJECT_ROOT / "DummySlip.xlsx").is_file():
         assets.append(PROJECT_ROOT / "DummySlip.xlsx")
+    if (PROJECT_ROOT / "letter_explanation.png").is_file():
+        assets.append(PROJECT_ROOT / "letter_explanation.png")
     user_guide_dir = PROJECT_ROOT / "assets" / "user_guide"
     if user_guide_dir.is_dir():
         assets.append(user_guide_dir)
     root = _run_pyinstaller(
-        PROJECT_ROOT / "slip_printer_app.py", APP_NAME, add_data=assets, console=False, icon=icon
+        PROJECT_ROOT / "slip_printer_app.py",
+        APP_NAME,
+        add_data=assets,
+        console=False,
+        icon=icon,
+        noarchive=True,
+        exclude_modules=UNUSED_APP_EXCLUDES,
+        include_app_hooks=True,
     )
     _remove_disallowed_bundle_files(root)
     _validate_app_dist(root)
@@ -182,7 +230,14 @@ def build_application() -> Path:
 def build_launcher() -> Path:
     icon = PROJECT_ROOT / "app_icon.ico"
     root = _run_pyinstaller(
-        PROJECT_ROOT / "updater" / "update_launcher.py", LAUNCHER_NAME, add_data=[], console=True, icon=icon
+        PROJECT_ROOT / "updater" / "update_launcher.py",
+        LAUNCHER_NAME,
+        add_data=[],
+        console=True,
+        icon=icon,
+        noarchive=False,
+        exclude_modules=UNUSED_LAUNCHER_EXCLUDES,
+        include_app_hooks=False,
     )
     _remove_disallowed_bundle_files(root)
     return root
@@ -321,6 +376,113 @@ def build_update_package(app_dist: Path, output_path: Path, *, min_app_version: 
     return output_path
 
 
+def _replace_with_retry(src: Path, dst: Path, *, attempts: int = 8, delay: float = 0.25) -> None:
+    """Retry os.replace briefly when SMB/Windows Defender transiently locks a newly written file."""
+    last_exc: Exception | None = None
+    for idx in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            last_exc = exc
+            if idx + 1 >= attempts:
+                break
+            time.sleep(delay * (idx + 1))
+    if last_exc is not None:
+        raise last_exc
+
+
+def _atomic_write_bytes(destination: Path, data: bytes) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    tmp = destination.with_suffix(destination.suffix + ".part")
+    try:
+        tmp.write_bytes(data)
+        _replace_with_retry(tmp, destination)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def build_delta_artifacts(
+    app_dist: Path,
+    delta_root: Path,
+    *,
+    min_app_version: str,
+    notes: str = "",
+) -> dict[str, Any]:
+    """Generate CAS .zlib blobs, version manifest, and latest.delta.json for delta updates."""
+    release = _release()
+    version = str(release["version"])
+    if not SEMVER.fullmatch(min_app_version):
+        raise ValueError("min_app_version phải có dạng major.minor.patch")
+    _validate_app_dist(app_dist)
+
+    inventory = _inventory(app_dist)
+    manifest = {
+        "schema": 1,
+        "kind": "application",
+        "id": APP_NAME,
+        "version": version,
+        "min_app_version": min_app_version,
+        "entrypoint": APP_ENTRYPOINT,
+        "files": inventory,
+    }
+    manifest_rel = Path("manifests") / f"{APP_NAME}-{version}.manifest.json"
+    manifest_path = delta_root / manifest_rel
+    manifest_bytes = (
+        json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+    ).encode("utf-8")
+    _atomic_write_bytes(manifest_path, manifest_bytes)
+
+    cas_rel = Path("cas") / "sha256"
+    cas_root = delta_root / cas_rel
+    seen_hashes: set[str] = set()
+    new_blobs = 0
+    total_cas_bytes = 0
+    for item in inventory:
+        digest = str(item["sha256"]).casefold()
+        rel = Path(str(item["path"]))
+        if digest in seen_hashes:
+            continue
+        seen_hashes.add(digest)
+        blob_path = cas_root / digest[:2] / f"{digest}.zlib"
+        if blob_path.is_file() and blob_path.stat().st_size > 0:
+            total_cas_bytes += blob_path.stat().st_size
+            continue
+        compressed = zlib.compress((app_dist / rel).read_bytes(), level=6)
+        _atomic_write_bytes(blob_path, compressed)
+        new_blobs += 1
+        total_cas_bytes += len(compressed)
+
+    delta_catalog_path = delta_root / "latest.delta.json"
+    delta_payload = {
+        "schema": 1,
+        "channel": str(release["channel"]),
+        "version": version,
+        "min_app_version": min_app_version,
+        "manifest_file": manifest_rel.as_posix(),
+        "manifest_sha256": _sha256(manifest_path),
+        "manifest_size": manifest_path.stat().st_size,
+        "cas_dir": cas_rel.as_posix(),
+        "notes": notes,
+    }
+    _atomic_write_bytes(
+        delta_catalog_path,
+        (json.dumps(delta_payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+    )
+    return {
+        "manifest_path": manifest_path,
+        "cas_root": cas_root,
+        "delta_catalog_path": delta_catalog_path,
+        "unique_blobs": len(seen_hashes),
+        "new_blobs": new_blobs,
+        "total_cas_bytes": total_cas_bytes,
+    }
+
+
 def verify_writable_share(folder: Path) -> None:
     """Verify write access on the target LAN share before publishing."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -371,22 +533,85 @@ def publish_setup(setup_exe: Path, publish_dir: Path, *, force: bool = False) ->
         else:
             print(f"Ghi đè Setup {setup_exe.name} trên LAN theo cờ --force.")
     if need_copy:
-        setup_part = publish_dir / f"{setup_exe.name}.part"
-        try:
-            shutil.copyfile(setup_exe, setup_part)
-            if _sha256(setup_exe) != _sha256(setup_part) or setup_part.stat().st_size != setup_exe.stat().st_size:
-                raise RuntimeError("Hash hoặc kích thước Setup sau khi copy lên LAN không khớp")
-            os.replace(setup_part, destination)
-            if _sha256(destination) != _sha256(setup_exe):
-                raise RuntimeError("Xác minh Setup trên LAN sau khi rename không khớp")
-        except Exception:
-            setup_part.unlink(missing_ok=True)
-            raise
+        _copy_file_atomic(setup_exe, destination)
+        if _sha256(destination) != _sha256(setup_exe):
+            raise RuntimeError("Xác minh Setup trên LAN sau khi rename không khớp")
     _archive_older_artifacts(publish_dir, keep_name=destination.name, glob_pattern=f"{APP_NAME}_Setup_*.exe")
     return destination
 
 
-def publish_update(package_path: Path, publish_dir: Path, *, notes: str, force: bool = False) -> tuple[Path, Path]:
+def _copy_file_atomic(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    part = dst.with_name(dst.name + ".part")
+    try:
+        shutil.copyfile(src, part)
+        if _sha256(src) != _sha256(part) or part.stat().st_size != src.stat().st_size:
+            raise RuntimeError(f"Hash hoặc kích thước khi copy lên LAN không khớp: {src.name}")
+        _replace_with_retry(part, dst)
+    except Exception:
+        try:
+            part.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _publish_delta_artifacts(
+    local_delta_root: Path,
+    publish_dir: Path,
+    *,
+    notes: str,
+    force: bool = False,
+) -> Path | None:
+    delta_catalog_src = local_delta_root / "latest.delta.json"
+    if not delta_catalog_src.is_file():
+        return None
+    delta_meta = json.loads(delta_catalog_src.read_text(encoding="utf-8-sig"))
+    manifest_rel = Path(str(delta_meta["manifest_file"]))
+    manifest_src = local_delta_root / manifest_rel
+    if not manifest_src.is_file():
+        return None
+
+    manifest = json.loads(manifest_src.read_text(encoding="utf-8-sig"))
+    cas_src_root = local_delta_root / Path(str(delta_meta["cas_dir"]))
+    cas_dst_root = publish_dir / Path(str(delta_meta["cas_dir"]))
+
+    seen: set[str] = set()
+    for item in manifest["files"]:
+        digest = str(item["sha256"]).casefold()
+        if digest in seen:
+            continue
+        seen.add(digest)
+        src_blob = cas_src_root / digest[:2] / f"{digest}.zlib"
+        dst_blob = cas_dst_root / digest[:2] / f"{digest}.zlib"
+        if src_blob.is_file() and dst_blob.is_file() and dst_blob.stat().st_size == src_blob.stat().st_size:
+            if not force or _sha256(dst_blob) == _sha256(src_blob):
+                continue
+        if src_blob.is_file():
+            _copy_file_atomic(src_blob, dst_blob)
+
+    dst_manifest = publish_dir / manifest_rel
+    if not dst_manifest.is_file() or _sha256(dst_manifest) != _sha256(manifest_src) or force:
+        _copy_file_atomic(manifest_src, dst_manifest)
+
+    delta_payload = dict(delta_meta)
+    delta_payload["notes"] = notes
+    dst_delta_catalog = publish_dir / "latest.delta.json"
+    _atomic_write_bytes(
+        dst_delta_catalog,
+        (json.dumps(delta_payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+    )
+    return dst_delta_catalog
+
+
+def publish_update(
+    package_path: Path,
+    publish_dir: Path,
+    *,
+    notes: str,
+    force: bool = False,
+    delta_root: Path | None = None,
+) -> tuple[Path, Path]:
     release = _release()
     if package_path.suffix.casefold() != ".phieuupdate" or not package_path.is_file():
         raise ValueError("Không tìm thấy package .phieuupdate hợp lệ")
@@ -404,33 +629,24 @@ def publish_update(package_path: Path, publish_dir: Path, *, notes: str, force: 
                 raise RuntimeError(f"Package {destination.name} đã tồn tại trên LAN nhưng khác hash! Dừng để tránh ghi đè artifact lịch sử.")
             print(f"Ghi đè Package {destination.name} trên LAN theo cờ --force.")
     if need_copy:
-        package_part = publish_dir / f"{package_path.name}.part"
-        try:
-            shutil.copyfile(package_path, package_part)
-            if _sha256(package_path) != _sha256(package_part) or package_part.stat().st_size != package_path.stat().st_size:
-                raise RuntimeError("Hash package sau khi copy không khớp")
-            os.replace(package_part, destination)
-        except Exception:
-            package_part.unlink(missing_ok=True)
-            raise
+        _copy_file_atomic(package_path, destination)
+
+    delta_source = delta_root if delta_root is not None else package_path.parent
+    published_delta = _publish_delta_artifacts(delta_source, publish_dir, notes=notes, force=force)
+    if published_delta is not None:
+        print(f"Đã phát hành delta catalog: {published_delta}")
 
     catalog = publish_dir / "latest.json"
-    catalog_part = publish_dir / "latest.json.part"
-    try:
-        payload = {
-            "schema": 1,
-            "channel": str(release["channel"]),
-            "version": str(release["version"]),
-            "package": destination.name,
-            "sha256": _sha256(destination),
-            "size": destination.stat().st_size,
-            "notes": notes,
-        }
-        catalog_part.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(catalog_part, catalog)
-    except Exception:
-        catalog_part.unlink(missing_ok=True)
-        raise
+    payload = {
+        "schema": 1,
+        "channel": str(release["channel"]),
+        "version": str(release["version"]),
+        "package": destination.name,
+        "sha256": _sha256(destination),
+        "size": destination.stat().st_size,
+        "notes": notes,
+    }
+    _atomic_write_bytes(catalog, (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     _archive_older_artifacts(publish_dir, keep_name=destination.name, glob_pattern=f"{APP_NAME}-*.phieuupdate")
     return destination, catalog
 
@@ -471,6 +687,17 @@ def main(argv: list[str] | None = None) -> int:
     output = RELEASE_ARTIFACTS / f"{APP_NAME}-{release['version']}.phieuupdate"
     artifact = build_update_package(APP_DIST, output, min_app_version=args.min_app_version)
     print(f"Đã tạo gói cập nhật: {artifact}")
+    delta_info = build_delta_artifacts(
+        APP_DIST,
+        RELEASE_ARTIFACTS,
+        min_app_version=args.min_app_version,
+        notes=args.release_notes,
+    )
+    print(
+        f"Đã tạo Delta CAS: {delta_info['delta_catalog_path']} "
+        f"({delta_info['unique_blobs']} blobs, mới: {delta_info['new_blobs']}, "
+        f"tổng CAS: {delta_info['total_cas_bytes'] / (1024 * 1024):.1f} MiB)"
+    )
 
     local_catalog = RELEASE_ARTIFACTS / "latest.json"
     local_payload = {
@@ -487,7 +714,13 @@ def main(argv: list[str] | None = None) -> int:
 
     update_dir = Path(args.publish_dir or (DEFAULT_LAN_UPDATE_DIR if args.publish_lan else "")) if (args.publish_dir or args.publish_lan) else None
     if update_dir:
-        published, catalog = publish_update(artifact, update_dir, notes=args.release_notes, force=args.force)
+        published, catalog = publish_update(
+            artifact,
+            update_dir,
+            notes=args.release_notes,
+            force=args.force,
+            delta_root=RELEASE_ARTIFACTS,
+        )
         print(f"Đã phát hành gói cập nhật: {published}")
         print(f"Đã phát hành catalog: {catalog}")
 

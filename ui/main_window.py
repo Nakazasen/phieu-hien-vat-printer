@@ -5,6 +5,7 @@ import json
 import os
 import queue
 import sys
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -17,16 +18,25 @@ import sv_ttk
 
 from core.po_registry import PORegistry
 from core.runtime_paths import prepare_runtime_paths
+from core.access_control import (
+    ROLE_SEMI_ADMIN_CTLK,
+    ROLE_SUPER_ADMIN,
+    admin_role_for_machine,
+)
+from core.kaizen_feedback import KANBAN_STATUS_CLARIFY
 from core.slip_printer_engine import (
     SlipRecord,
     calculate_a4_page_count,
     ensure_layout_config_file,
     generate_preview_image,
+    generate_sheet_preview_image,
     load_layout_config,
 )
 from ui.app_controller import APP_TITLE, AppController
 from ui.app_state import AppState
+from ui.components.admin_kanban_dialog import verify_and_open_admin_kanban
 from ui.components.data_tab import DataTabPanel
+from ui.components.feedback_tab import FeedbackTabPanel
 from ui.components.history_tab import HistoryTabPanel
 from ui.components.layout_tab import LayoutTabPanel
 from ui.components.part_master_tab import PartMasterTabPanel
@@ -40,6 +50,7 @@ ctk.set_default_color_theme("green")
 class SlipPrinterApp(ctk.CTk):
     def __init__(self):
         super().__init__()
+        self.access_blocked = False
         self.title(APP_TITLE)
         screen_w = self.winfo_screenwidth()
         screen_h = self.winfo_screenheight()
@@ -54,6 +65,26 @@ class SlipPrinterApp(ctk.CTk):
         self.app_state = AppState(self)
         self.controller = AppController(self.app_state)
         self.controller.set_view(self)
+
+        # 1.1 Cổng kiểm soát truy cập ban đầu (Chặn mở UI nếu user chưa đăng ký/bị khóa)
+        if getattr(self.app_state, "enforce_access_control", False):
+            decision = self.app_state.access_registry.check_startup_access()
+            self.app_state.startup_access_decision = decision
+            self.app_state.current_user_profile = decision.profile
+            if not decision.allowed:
+                self.access_blocked = True
+                try:
+                    self.withdraw()
+                except Exception:  # noqa: BLE001
+                    pass
+                messagebox.showerror(
+                    f"{APP_TITLE} — Từ chối truy cập",
+                    decision.reason,
+                    parent=self,
+                )
+                return
+        else:
+            self.app_state.current_user_profile = self.app_state.access_registry.resolve_user()
 
         # 2. Tải và áp dụng cấu hình giao diện người dùng đã lưu
         self._init_theme_mode()
@@ -75,6 +106,7 @@ class SlipPrinterApp(ctk.CTk):
         self._preview_renderer = AsyncPreviewRenderer(
             self,
             generate_preview_image,
+            sheet_render_fn=generate_sheet_preview_image,
             zoom=1.45,
             on_error=self._on_preview_error,
         )
@@ -86,6 +118,12 @@ class SlipPrinterApp(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self.controller.on_close)
         self._drain_job = self.after(150, self._drain_event_queue)
         self._update_job = self.after(1200, lambda: self.controller.check_for_update(automatic=True))
+        self._prune_job = (
+            self.after(2500, self._schedule_background_prune)
+            if not os.environ.get("PYTEST_CURRENT_TEST")
+            else None
+        )
+        self.after(600, self._dispatch_pc0575_feedback_background)
         # Chỉ mở Cẩm nang Hướng dẫn Trực quan khi người dùng bấm nút '💡 Hướng dẫn' hoặc nhấn phím F1
         self._tutorial_prompt_job = None
         self._user_guide_window = None
@@ -100,6 +138,8 @@ class SlipPrinterApp(ctk.CTk):
                 self.after_cancel(self._drain_job)
             if hasattr(self, "_update_job"):
                 self.after_cancel(self._update_job)
+            if getattr(self, "_prune_job", None):
+                self.after_cancel(self._prune_job)
             if hasattr(self, "_tutorial_prompt_job") and self._tutorial_prompt_job:
                 self.after_cancel(self._tutorial_prompt_job)
             if hasattr(self, "_user_guide_window") and self._user_guide_window is not None:
@@ -234,6 +274,8 @@ class SlipPrinterApp(ctk.CTk):
         )
         self.update_btn.grid(row=1, column=2, columnspan=2, sticky="e", pady=(4, 0))
 
+        self._build_access_header_controls(preview_controls)
+
         # Notebook
         self.notebook = ttk.Notebook(parent)
         self.notebook.grid(row=1, column=0, sticky="nsew", padx=10, pady=(2, 6))
@@ -261,6 +303,10 @@ class SlipPrinterApp(ctk.CTk):
         # Tab Master Linh Kiện
         self.part_master_tab = PartMasterTabPanel(self.notebook, self.controller, corner_radius=0)
         self.notebook.add(self.part_master_tab, text="📋 Master Linh Kiện")
+
+        # Tab Đề xuất Cải tiến & Phát vé PC0575
+        self.feedback_tab = FeedbackTabPanel(self.notebook, self.controller, corner_radius=0)
+        self.notebook.add(self.feedback_tab, text="💡 Đề xuất Cải tiến")
 
         # Tự động nạp lại khi chuyển tab
         self.notebook.bind("<<NotebookTabChanged>>", self._on_notebook_tab_changed)
@@ -348,12 +394,23 @@ class SlipPrinterApp(ctk.CTk):
             renderer = AsyncPreviewRenderer(
                 self,
                 generate_preview_image,
+                sheet_render_fn=generate_sheet_preview_image,
                 zoom=1.45,
                 on_error=self._on_preview_error,
             )
             self._preview_renderer = renderer
 
-        renderer.request(preview_record, template_path, self.app_state.layout_config, on_ready=_on_ready)
+        preview_mode = self.app_state.preview_mode_var.get() if hasattr(self.app_state, "preview_mode_var") else "single"
+        paper_size = self.app_state.paper_size_var.get() if hasattr(self.app_state, "paper_size_var") else "A4"
+        renderer.request(
+            preview_record,
+            template_path,
+            self.app_state.layout_config,
+            on_ready=_on_ready,
+            preview_mode=preview_mode,
+            paper_size=paper_size,
+            sheet_records=list(self.app_state.records) or [preview_record],
+        )
 
     def _on_preview_error(self, message: str) -> None:
         self.app_state.preview_source_image = None
@@ -388,8 +445,133 @@ class SlipPrinterApp(ctk.CTk):
             elif "Master" in selected_tab:
                 if hasattr(self, "part_master_tab"):
                     self.part_master_tab.refresh_table()
+            elif "Cải tiến" in selected_tab:
+                if hasattr(self, "feedback_tab"):
+                    self.feedback_tab.refresh_tickets()
         except Exception:  # noqa: BLE001
             pass
+
+    def _build_access_header_controls(self, preview_controls: ctk.CTkFrame) -> None:
+        profile = getattr(self.app_state, "current_user_profile", None) or {}
+        machine_role = admin_role_for_machine(None)
+        prof_role = profile.get("role", "")
+        dept = profile.get("department", "")
+        disp = profile.get("vn_name") or profile.get("display_name") or profile.get("windows_username") or "Khách"
+
+        if prof_role == ROLE_SUPER_ADMIN:
+            badge_txt = f"👑 Super Admin KTCT ({profile.get('windows_username', '')})"
+        elif prof_role == ROLE_SEMI_ADMIN_CTLK:
+            badge_txt = f"🛡️ Semi Admin CTLK ({profile.get('windows_username', '')})"
+        else:
+            badge_txt = f"👤 {disp} · {dept}" if dept else f"👤 {disp}"
+
+        self.user_role_badge = ctk.CTkLabel(
+            preview_controls,
+            text=badge_txt,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("gray88", "gray22"),
+            corner_radius=6,
+            padx=8,
+            pady=2,
+        )
+        self.user_role_badge.grid(row=2, column=0, columnspan=2, sticky="e", padx=(0, 8), pady=(4, 0))
+
+        is_admin = (machine_role in (ROLE_SUPER_ADMIN, ROLE_SEMI_ADMIN_CTLK)) and (
+            prof_role in (ROLE_SUPER_ADMIN, ROLE_SEMI_ADMIN_CTLK)
+        )
+        if is_admin:
+            self.admin_kanban_btn = ctk.CTkButton(
+                preview_controls,
+                text="🛡️ Quản trị (Kanban)",
+                width=150,
+                height=28,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                fg_color=("#2563EB", "#1D4ED8"),
+                hover_color=("#1D4ED8", "#1E40AF"),
+                text_color="white",
+                command=lambda: self.open_admin_kanban(initial_tab="users"),
+            )
+            self.admin_kanban_btn.grid(row=2, column=2, columnspan=2, sticky="e", pady=(4, 0))
+
+        self.kaizen_clarify_alert_btn = ctk.CTkButton(
+            preview_controls,
+            text="",
+            width=190,
+            height=26,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#F59E0B", "#B45309"),
+            hover_color=("#D97706", "#92400E"),
+            text_color="white",
+            command=lambda: self.open_admin_kanban(initial_tab="kaizen"),
+        )
+        # Shown dynamically only on PC0575 when unclear tickets await clarification
+
+    def open_admin_kanban(self, *, initial_tab: str = "users", ticket_id: str | None = None) -> None:
+        profile = self.controller._current_user_profile()
+        verify_and_open_admin_kanban(
+            self,
+            self.app_state.access_registry,
+            self.app_state.kaizen_store,
+            profile,
+            on_users_changed=self._on_admin_users_changed,
+            initial_tab=initial_tab,
+            highlight_ticket_id=ticket_id,
+        )
+
+    def _on_admin_users_changed(self) -> None:
+        self.app_state.current_user_profile = self.app_state.access_registry.resolve_user()
+        self.controller.on_item_code_input_changed()
+
+    def _dispatch_pc0575_feedback_background(self) -> None:
+        if getattr(self, "_is_destroyed", False) or getattr(self, "access_blocked", False):
+            return
+        dispatcher = getattr(self.app_state, "pc0575_dispatcher", None)
+        if dispatcher is None or not dispatcher.is_pc0575_station():
+            return
+        try:
+            newly_dispatched = dispatcher.dispatch_pending()
+            tickets = self.app_state.kaizen_store.load_all_tickets()
+            unclear = [t for t in tickets if t.get("kanban_status") == KANBAN_STATUS_CLARIFY]
+            if hasattr(self, "kaizen_clarify_alert_btn"):
+                if unclear:
+                    self.kaizen_clarify_alert_btn.configure(
+                        text=f"⚠️ {len(unclear)} Đề xuất cần hỏi làm rõ"
+                    )
+                    self.kaizen_clarify_alert_btn.grid(row=3, column=0, columnspan=4, sticky="e", pady=(4, 0))
+                else:
+                    self.kaizen_clarify_alert_btn.grid_remove()
+            newly_unclear = [t for t in newly_dispatched if t.get("kanban_status") == KANBAN_STATUS_CLARIFY]
+            if newly_unclear and not getattr(self, "_pc0575_clarify_notified", False):
+                self._pc0575_clarify_notified = True
+                titles = "\n".join(f"• [{t['ticket_id']}] {t['title']} ({t['sender_email']})" for t in newly_unclear[:3])
+                messagebox.showwarning(
+                    f"{APP_TITLE} — Thông báo PC0575",
+                    f"Có {len(newly_unclear)} Đề xuất Cải tiến mới cần AI/Admin xác nhận thêm thông tin:\n\n"
+                    f"{titles}\n\n"
+                    "👉 Mở '🛡️ Quản trị (Kanban) -> Vé Đề xuất Cải tiến' để xem câu hỏi & dựng sẵn thư hỏi đáp Re: gửi người dùng.",
+                    parent=self,
+                )
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _schedule_background_prune(self) -> None:
+        """Prune old app/backup folders off the UI thread after startup instead of blocking update restarts."""
+        if getattr(self, "_is_destroyed", False) or getattr(self, "access_blocked", False):
+            return
+        paths = self.app_state.paths
+
+        def _worker() -> None:
+            try:
+                from updater.app_updates import ApplicationUpdateError, application_install_root, prune_old_versions
+
+                app_root = application_install_root(paths.installation_dir)
+                prune_old_versions(app_root, paths)
+            except (ApplicationUpdateError, OSError):
+                pass
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Thread(target=_worker, daemon=True, name="inphieuhienvat-bg-prune").start()
 
     def on_generation_start(self) -> None:
         self.sidebar.set_generate_button_state("disabled")
@@ -551,13 +733,31 @@ class SlipPrinterApp(ctk.CTk):
                     self.app_state.update_check_running = True
                     self.controller.start_update_install(candidate, app_root)
             elif event_type == "update_success":
-                state, app_root = payload
+                if isinstance(payload, tuple) and len(payload) >= 3:
+                    state, app_root, stats = payload[0], payload[1], payload[2]
+                else:
+                    state, app_root = payload
+                    stats = {}
                 self.app_state.update_check_running = False
+                if isinstance(stats, dict) and stats.get("mode") == "delta":
+                    dl_kb = stats.get("downloaded_bytes", 0) / 1024.0
+                    reused = stats.get("reused_files", 0)
+                    total = stats.get("total_files", 0)
+                    self.append_log(f"Delta Update: tái sử dụng {reused}/{total} file cục bộ, tải {dl_kb:.1f} KiB.")
                 self.app_state.status_var.set(f"Đã kích hoạt bản {state['version']}. Đang khởi động lại...")
                 from updater.app_updates import launch_activated_update
                 try:
                     launch_activated_update(app_root, current_pid=os.getpid())
                     self.controller.on_close()
+                    try:
+                        if sys.stdout:
+                            sys.stdout.flush()
+                        if sys.stderr:
+                            sys.stderr.flush()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    if not os.environ.get("PYTEST_CURRENT_TEST"):
+                        os._exit(0)
                     return
                 except Exception as exc:  # noqa: BLE001
                     messagebox.showerror(
@@ -729,7 +929,7 @@ class SlipPrinterApp(ctk.CTk):
     # --- USER GUIDE & TUTORIAL ENGINE INTEGRATION ---
 
     def open_user_guide(self, initial_chapter: int = 0):
-        """Open the 6-chapter Real-User Visual Guide window (replaces spotlight overlay)."""
+        """Open the 8-chapter Real-User Visual Guide window (replaces spotlight overlay)."""
         existing = getattr(self, "_user_guide_window", None)
         if existing is not None and getattr(existing, "is_active", False) and existing.winfo_exists():
             existing.select_chapter(initial_chapter)
@@ -781,6 +981,11 @@ class SlipPrinterApp(ctk.CTk):
 
 def run_health_check() -> None:
     """Validate bundled assets and writable user state without starting the GUI."""
+    import core.access_control  # noqa: F401
+    import core.kaizen_feedback  # noqa: F401
+    import ui.components.admin_kanban_dialog  # noqa: F401
+    import ui.components.feedback_tab  # noqa: F401
+
     paths = prepare_runtime_paths()
     ensure_layout_config_file(paths.layout_path)
     load_layout_config(paths.layout_path)

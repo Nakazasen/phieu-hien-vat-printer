@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import os
 import queue
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import customtkinter as ctk
 from PIL import Image
 
+from core.access_control import UserAccessRegistry
+from core.kaizen_feedback import KaizenFeedbackStore, PC0575FeedbackDispatcher
 from core.part_master import PartMasterRegistry
 from core.po_registry import PORegistry
 from core.runtime_paths import RuntimePaths, prepare_runtime_paths
@@ -99,6 +103,30 @@ class AppState:
         layout_opts = self.layout_config.get("options", {})
         self.opt_hide_total_qty_var = ctk.BooleanVar(master=self.root, value=bool(layout_opts.get("hide_total_qty_on_slip", True)))
         self.opt_hide_package_qty_var = ctk.BooleanVar(master=self.root, value=bool(layout_opts.get("hide_package_qty_box", True)))
+
+        page_layout = self.layout_config.get("page_layout", {})
+        self.a4_preset_var = ctk.StringVar(master=self.root, value=str(page_layout.get("a4_preset", "balanced_cut")))
+        self.a4_top_margin_mm_var = ctk.StringVar(master=self.root, value=str(page_layout.get("a4_top_margin_mm", 5.0)))
+        self.a4_row_gap_mm_var = ctk.StringVar(master=self.root, value=str(page_layout.get("a4_row_gap_mm", 8.5)))
+        self.a4_left_margin_mm_var = ctk.StringVar(master=self.root, value=str(page_layout.get("a4_left_margin_mm", 4.65)))
+        self.a4_column_gap_mm_var = ctk.StringVar(master=self.root, value=str(page_layout.get("a4_column_gap_mm", 8.0)))
+        self.letter_preset_var = ctk.StringVar(master=self.root, value=str(page_layout.get("letter_preset", "balanced_cut")))
+        self.letter_top_margin_mm_var = ctk.StringVar(master=self.root, value=str(page_layout.get("letter_top_margin_mm", 39.7)))
+        self.letter_row_gap_mm_var = ctk.StringVar(master=self.root, value=str(page_layout.get("letter_row_gap_mm", 20.0)))
+        self.letter_left_margin_mm_var = ctk.StringVar(master=self.root, value=str(page_layout.get("letter_left_margin_mm", 5.1)))
+        self.letter_column_gap_mm_var = ctk.StringVar(master=self.root, value=str(page_layout.get("letter_column_gap_mm", 13.0)))
+        self.draw_cut_guides_var = ctk.BooleanVar(master=self.root, value=bool(page_layout.get("draw_cut_guides", True)))
+        self.preview_mode_var = ctk.StringVar(master=self.root, value="single")
+
+        self.access_registry = UserAccessRegistry(self.paths)
+        self.kaizen_store = KaizenFeedbackStore(self.paths)
+        self.pc0575_dispatcher = PC0575FeedbackDispatcher(self.kaizen_store)
+        self.current_user_profile: dict[str, Any] | None = None
+        self.startup_access_decision: Any = None
+        self.enforce_access_control: bool = (
+            (not bool(os.environ.get("PYTEST_CURRENT_TEST")))
+            or (os.environ.get("INPHIEUHIENVAT_ENFORCE_ACCESS") == "1")
+        )
 
     def _default_excel_path(self) -> str:
         default_path = self.bundle_dir / "DummySlip.xlsx"

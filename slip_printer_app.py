@@ -40,6 +40,12 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:  # noqa: BLE001
             pass
     app = SlipPrinterApp()
+    if getattr(app, "access_blocked", False):
+        try:
+            app.destroy()
+        except Exception:  # noqa: BLE001
+            pass
+        return 2
     app.mainloop()
     return 0
 

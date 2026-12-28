@@ -72,7 +72,7 @@ if defined ISCC_PATH (
     echo.
     echo ======================================================================
     echo  HOAN TAT! Bo cai dat da duoc tao tai:
-    echo  release_artifacts\InPhieuHienVat_Setup_0.1.1.exe
+    echo  release_artifacts\InPhieuHienVat_Setup_*.exe
     echo ======================================================================
 ) else (
     echo [BUOC 2/2] Bo qua tao Setup.exe vi chua cai Inno Setup 6.

@@ -590,3 +590,237 @@ def test_inno_setup_iss_and_language_files():
     isl_file = project_root / "installer" / "languages" / "Vietnamese.isl"
     assert isl_file.is_file(), "installer/languages/Vietnamese.isl must exist"
     assert "Tiếng Việt" in isl_file.read_text(encoding="utf-8", errors="replace")
+
+
+def test_delta_update_reuses_local_files_and_prunes_old_versions(tmp_path: Path, monkeypatch) -> None:
+    import hashlib
+    import zipfile
+    import zlib
+    from updater.app_updates import install_delta_or_full_update, prune_old_versions
+    from updater.update_delivery import _catalog, discover_update, save_update_config
+    from updater.update_security import verify_manifest_files
+
+    app_root = tmp_path / "install_root"
+    v1_dir = app_root / "apps" / "0.1.18"
+    v1_dir.mkdir(parents=True, exist_ok=True)
+    (v1_dir / "InPhieuHienVat.exe").write_bytes(b"MZ_STUB_V1" + b"\x00" * 4096)
+    (v1_dir / "_internal" / "big_dll.bin").parent.mkdir(parents=True, exist_ok=True)
+    # Use incompressible pseudo-random bytes so full zip is genuinely ~512 KiB
+    unchanged_blob = hashlib.sha256(b"seed").digest() * 16384  # 512 KiB repeatable incompressible-ish -> wait random/LFSR:
+    unchanged_blob = bytes((i * 73 + (i >> 8) * 131) & 0xFF for i in range(512 * 1024))
+    (v1_dir / "_internal" / "big_dll.bin").write_bytes(unchanged_blob)
+    (v1_dir / "_internal" / "core_mod.pyc").write_bytes(b"PYC_V1_OLD")
+
+    def _inv(root: Path) -> list[dict]:
+        out = []
+        for p in sorted(root.rglob("*")):
+            if p.is_file() and p.name != "manifest.json":
+                out.append({"path": p.relative_to(root).as_posix(), "sha256": hashlib.sha256(p.read_bytes()).hexdigest(), "size": p.stat().st_size})
+        return out
+
+    v1_manifest = {
+        "schema": 1, "kind": "application", "id": "InPhieuHienVat", "version": "0.1.18",
+        "min_app_version": "0.1.0", "entrypoint": "InPhieuHienVat.exe", "files": _inv(v1_dir),
+    }
+    v1_mpath = v1_dir / "manifest.json"
+    v1_mpath.write_text(json.dumps(v1_manifest, sort_keys=True), encoding="utf-8")
+    (app_root / "current.json").write_text(
+        json.dumps({"schema": 1, "version": "0.1.18", "entrypoint": "InPhieuHienVat.exe", "manifest_sha256": hashlib.sha256(v1_mpath.read_bytes()).hexdigest()}),
+        encoding="utf-8",
+    )
+    # Create an older v0.1.16 dir that should be pruned once 0.1.19 activates
+    (app_root / "apps" / "0.1.16").mkdir(parents=True, exist_ok=True)
+    (app_root / "apps" / "0.1.16" / "old.txt").write_text("old", encoding="utf-8")
+
+    # Build v0.1.19 release repo (only core_mod.pyc changed!)
+    v2_stage = tmp_path / "build_v2"
+    v2_stage.mkdir(parents=True, exist_ok=True)
+    (v2_stage / "InPhieuHienVat.exe").write_bytes((v1_dir / "InPhieuHienVat.exe").read_bytes())
+    (v2_stage / "_internal").mkdir(parents=True, exist_ok=True)
+    (v2_stage / "_internal" / "big_dll.bin").write_bytes(unchanged_blob)
+    (v2_stage / "_internal" / "core_mod.pyc").write_bytes(b"PYC_V2_NEW_CODE_ONLY")
+
+    release_share = tmp_path / "lan_release"
+    release_share.mkdir(parents=True, exist_ok=True)
+    v2_inv = _inv(v2_stage)
+    v2_manifest = {
+        "schema": 1, "kind": "application", "id": "InPhieuHienVat", "version": "0.1.19",
+        "min_app_version": "0.1.10", "entrypoint": "InPhieuHienVat.exe", "files": v2_inv,
+    }
+    m_rel = "manifests/InPhieuHienVat-0.1.19.manifest.json"
+    (release_share / "manifests").mkdir(parents=True, exist_ok=True)
+    m_bytes = (json.dumps(v2_manifest, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+    (release_share / m_rel).write_bytes(m_bytes)
+
+    cas_dir = release_share / "cas" / "sha256"
+    for item in v2_inv:
+        d = item["sha256"]
+        blob = cas_dir / d[:2] / f"{d}.zlib"
+        blob.parent.mkdir(parents=True, exist_ok=True)
+        blob.write_bytes(zlib.compress((v2_stage / item["path"]).read_bytes(), level=6))
+
+    pkg = release_share / "InPhieuHienVat-0.1.19.phieuupdate"
+    with zipfile.ZipFile(pkg, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", m_bytes)
+        for item in v2_inv:
+            zf.write(v2_stage / item["path"], item["path"])
+
+    latest_json = {
+        "schema": 1, "channel": "pilot", "version": "0.1.19", "package": pkg.name,
+        "sha256": hashlib.sha256(pkg.read_bytes()).hexdigest(), "size": pkg.stat().st_size, "notes": "Delta update test",
+    }
+    _catalog(latest_json)
+    (release_share / "latest.json").write_text(json.dumps(latest_json), encoding="utf-8")
+    (release_share / "latest.delta.json").write_text(
+        json.dumps({
+            "schema": 1, "channel": "pilot", "version": "0.1.19", "min_app_version": "0.1.10",
+            "manifest_file": m_rel, "manifest_sha256": hashlib.sha256(m_bytes).hexdigest(),
+            "manifest_size": len(m_bytes), "cas_dir": "cas/sha256", "notes": "Delta update test",
+        }),
+        encoding="utf-8",
+    )
+
+    bundle_dir = tmp_path / "bundle_res"
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    (bundle_dir / "release.json").write_text(json.dumps({"version": "0.1.18", "channel": "pilot"}), encoding="utf-8")
+    (bundle_dir / "update_sources.default.json").write_text(
+        json.dumps({"schema": 1, "startup_check": True, "sources": [{"type": "folder", "location": str(release_share), "enabled": True}]}),
+        encoding="utf-8",
+    )
+    (bundle_dir / "template.pdf").write_bytes(b"%PDF")
+    data_dir = tmp_path / "user_data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    paths = RuntimePaths(
+        bundle_dir=bundle_dir,
+        installation_dir=v1_dir,
+        data_dir=data_dir,
+        output_dir=tmp_path / "out",
+        template_path=bundle_dir / "template.pdf",
+        layout_path=data_dir / "layout_config.json",
+        registry_path=data_dir / "po_registry.db",
+    )
+    save_update_config(paths, {"schema": 1, "startup_check": True, "sources": [{"type": "folder", "location": str(release_share), "enabled": True}]})
+    monkeypatch.setattr("updater.app_updates._run_health_check", lambda *a, **kw: None)
+
+    candidate = discover_update(paths, current_version="0.1.18")
+    assert candidate is not None
+    assert candidate.manifest_path is not None
+
+    state, stats = install_delta_or_full_update(candidate, app_root, paths, current_version="0.1.18")
+    assert state["version"] == "0.1.19"
+    assert stats["mode"] == "delta"
+    assert stats["reused_files"] == 2
+    assert stats["downloaded_files"] == 1
+    assert stats["downloaded_bytes"] < 2048  # Massive savings over 512 KiB full bundle
+    assert (app_root / "apps" / "0.1.19" / "_internal" / "core_mod.pyc").read_bytes() == b"PYC_V2_NEW_CODE_ONLY"
+    verify_manifest_files(v2_manifest, app_root / "apps" / "0.1.19")
+
+    # Pruning keeps current (0.1.19) and previous (0.1.18), removing 0.1.16
+    assert not (app_root / "apps" / "0.1.16").exists()
+    assert (app_root / "apps" / "0.1.18").is_dir()
+    assert (app_root / "apps" / "0.1.19").is_dir()
+    # Explicit prune call returns empty once already pruned
+    assert prune_old_versions(app_root, paths) == []
+
+
+def test_delta_hardlink_and_deferred_prune_behavior(tmp_path: Path, monkeypatch) -> None:
+    """Verify reused delta files hardlink safely (surviving old version removal) and defer_prune defers heavy deletion."""
+    import hashlib
+    import json
+    import os
+    import zipfile
+    import zlib
+
+    from updater.app_updates import install_delta_or_full_update, prune_old_versions
+    from updater.update_delivery import discover_update, save_update_config
+    from updater.update_security import ArtifactVerificationError, verify_manifest_files
+
+    app_root = tmp_path / "inst"
+    v16_dir = app_root / "apps" / "0.1.16"
+    v18_dir = app_root / "apps" / "0.1.18"
+    v16_dir.mkdir(parents=True, exist_ok=True)
+    v18_dir.mkdir(parents=True, exist_ok=True)
+    (v16_dir / "old_only.txt").write_bytes(b"LEGACY_VERSION_TREE")
+
+    same_payload = bytes((i * 53) & 0xFF for i in range(64 * 1024))
+    (v18_dir / "InPhieuHienVat.exe").write_bytes(b"EXE_V18")
+    (v18_dir / "same.dll").write_bytes(same_payload)
+
+    def _inv(root: Path) -> list[dict]:
+        return [
+            {"path": p.relative_to(root).as_posix(), "sha256": hashlib.sha256(p.read_bytes()).hexdigest(), "size": p.stat().st_size}
+            for p in sorted(root.rglob("*")) if p.is_file() and p.name != "manifest.json"
+        ]
+
+    v18_manifest = {"schema": 1, "kind": "application", "id": "InPhieuHienVat", "version": "0.1.18", "min_app_version": "0.1.0", "entrypoint": "InPhieuHienVat.exe", "files": _inv(v18_dir)}
+    (v18_dir / "manifest.json").write_bytes(canonical_json_bytes(v18_manifest))
+    (app_root / "current.json").write_text(
+        json.dumps({"schema": 1, "version": "0.1.18", "entrypoint": "InPhieuHienVat.exe", "manifest_sha256": hashlib.sha256((v18_dir / "manifest.json").read_bytes()).hexdigest()}),
+        encoding="utf-8",
+    )
+
+    v19_stage = tmp_path / "v19_src"
+    v19_stage.mkdir(parents=True, exist_ok=True)
+    (v19_stage / "InPhieuHienVat.exe").write_bytes(b"EXE_V18")
+    (v19_stage / "same.dll").write_bytes(same_payload)
+    (v19_stage / "patched.pyc").write_bytes(b"PATCHED_0121")
+
+    share = tmp_path / "share"
+    (share / "manifests").mkdir(parents=True, exist_ok=True)
+    v19_inv = _inv(v19_stage)
+    v19_manifest = {"schema": 1, "kind": "application", "id": "InPhieuHienVat", "version": "0.1.19", "min_app_version": "0.1.0", "entrypoint": "InPhieuHienVat.exe", "files": v19_inv}
+    m_bytes = canonical_json_bytes(v19_manifest)
+    m_rel = "manifests/InPhieuHienVat-0.1.19.manifest.json"
+    (share / m_rel).write_bytes(m_bytes)
+    for item in v19_inv:
+        d = item["sha256"]
+        bp = share / "cas" / "sha256" / d[:2] / f"{d}.zlib"
+        bp.parent.mkdir(parents=True, exist_ok=True)
+        bp.write_bytes(zlib.compress((v19_stage / item["path"]).read_bytes()))
+    pkg = share / "InPhieuHienVat-0.1.19.phieuupdate"
+    with zipfile.ZipFile(pkg, "w") as zf:
+        zf.writestr("manifest.json", m_bytes)
+        for item in v19_inv:
+            zf.write(v19_stage / item["path"], item["path"])
+    (share / "latest.json").write_text(
+        json.dumps({"schema": 1, "channel": "pilot", "version": "0.1.19", "package": pkg.name, "sha256": hashlib.sha256(pkg.read_bytes()).hexdigest(), "size": pkg.stat().st_size, "notes": "fast"}),
+        encoding="utf-8",
+    )
+    (share / "latest.delta.json").write_text(
+        json.dumps({"schema": 1, "channel": "pilot", "version": "0.1.19", "min_app_version": "0.1.0", "manifest_file": m_rel, "manifest_sha256": hashlib.sha256(m_bytes).hexdigest(), "manifest_size": len(m_bytes), "cas_dir": "cas/sha256", "notes": "fast"}),
+        encoding="utf-8",
+    )
+
+    bundle_dir = tmp_path / "b"
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    (bundle_dir / "release.json").write_text(json.dumps({"version": "0.1.18", "channel": "pilot"}), encoding="utf-8")
+    (bundle_dir / "update_sources.default.json").write_text(json.dumps({"schema": 1, "startup_check": True, "sources": []}), encoding="utf-8")
+    (bundle_dir / "template.pdf").write_bytes(b"%PDF")
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    paths = RuntimePaths(bundle_dir=bundle_dir, installation_dir=v18_dir, data_dir=data_dir, output_dir=tmp_path / "out", template_path=bundle_dir / "template.pdf", layout_path=data_dir / "l.json", registry_path=data_dir / "po.db")
+    save_update_config(paths, {"schema": 1, "startup_check": True, "sources": [{"type": "folder", "location": str(share), "enabled": True}]})
+    monkeypatch.setattr("updater.app_updates._run_health_check", lambda *a, **kw: None)
+
+    cand = discover_update(paths, current_version="0.1.18")
+    assert cand is not None
+    state, stats = install_delta_or_full_update(cand, app_root, paths, current_version="0.1.18", defer_prune=True)
+    assert state["version"] == "0.1.19"
+    assert stats["mode"] == "delta"
+    # Temporary cas_cache cleaned right away, while 0.1.16 stays until background prune runs
+    assert not (data_dir / ".updates" / "cas_cache").exists()
+    assert (app_root / "apps" / "0.1.16").is_dir()
+
+    # Same-volume hardlink created on NTFS/POSIX
+    v19_same = app_root / "apps" / "0.1.19" / "same.dll"
+    assert os.stat(v19_same).st_ino == os.stat(v18_dir / "same.dll").st_ino
+    # Removing source 0.1.18 later must leave 0.1.19 intact!
+    import shutil
+    shutil.rmtree(v18_dir)
+    verify_manifest_files(v19_manifest, app_root / "apps" / "0.1.19")
+    assert prune_old_versions(app_root, paths) == ["0.1.16"]
+
+    # Standalone activate_staged_update still verifies manifest by default when tampered
+    (app_root / "apps" / "0.1.19" / "patched.pyc").write_bytes(b"EVIL")
+    with pytest.raises(ArtifactVerificationError):
+        activate_staged_update(app_root, "0.1.19", paths)
