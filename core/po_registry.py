@@ -18,8 +18,10 @@ application restarts.
 from __future__ import annotations
 
 import sqlite3
+import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -42,6 +44,10 @@ class DailySequenceExhaustedError(PORegistryError):
     """Raised when the daily NN sequence exceeds 99."""
 
 
+class RegistryIntegrityError(PORegistryError):
+    """Raised when writing is refused because the shared database failed its integrity check."""
+
+
 class OfflinePOGenerationBlockedError(PORegistryError, ValueError):
     """Raised when attempting to auto-generate a PO while offline to prevent duplicate PO collisions."""
 
@@ -58,7 +64,83 @@ class PORegistry:
     def __init__(self, db_path: str | Path, *, is_offline_fallback: bool = False) -> None:
         self._db_path = str(db_path)
         self.is_offline_fallback = is_offline_fallback
+        self._integrity_error: str | None = None
+        self._readers_lock = threading.Lock()
+        self._readers: set[sqlite3.Connection] = set()
         self._init_connection()
+
+    @property
+    def is_network(self) -> bool:
+        """True when the database lives on a shared UNC path."""
+        return self._db_path.startswith(("\\\\", "//"))
+
+    # ------------------------------------------------------------------
+    # Background readers (LAN database only)
+    # ------------------------------------------------------------------
+
+    @contextmanager
+    def _background_reader(self) -> Iterator[sqlite3.Connection]:
+        """Private read-only connection whose long scans yield to any write of this app."""
+        conn = sqlite3.connect(self._db_path, check_same_thread=False, timeout=30.0)
+        try:
+            conn.execute("PRAGMA query_only=ON")
+            with self._readers_lock:
+                self._readers.add(conn)
+            yield conn
+        finally:
+            with self._readers_lock:
+                self._readers.discard(conn)
+            conn.close()
+
+    @staticmethod
+    def _run_quick_check(conn: sqlite3.Connection) -> str:
+        row = conn.execute("PRAGMA quick_check").fetchone()
+        return str(row[0]) if row else "ok"
+
+    def check_integrity(self) -> bool | None:
+        """Scan the whole database on a private connection; safe to call from a worker thread.
+
+        Returns True when sound, False when corrupt (every later write is refused) and
+        None when no verdict was reached: interrupted by a write, or the share is unreachable.
+        """
+        try:
+            with self._background_reader() as conn:
+                result = self._run_quick_check(conn)
+        except sqlite3.OperationalError:
+            return None
+        except sqlite3.DatabaseError as exc:
+            result = str(exc)
+        if result == "ok":
+            return True
+        self._integrity_error = result
+        return False
+
+    def _interrupt_readers(self) -> None:
+        """Release the shared locks of background scans so they never delay a write or shutdown."""
+        with self._readers_lock:
+            for conn in self._readers:
+                conn.interrupt()
+
+    def _prepare_write(self) -> None:
+        self._interrupt_readers()
+        if self._integrity_error is not None:
+            raise RegistryIntegrityError(
+                f"Cơ sở dữ liệu PO trên mạng LAN bị lỗi: {self._integrity_error}. "
+                "Hệ thống từ chối ghi để bảo vệ dữ liệu chung. Vui lòng báo quản trị viên."
+            )
+
+    def read_history_snapshot(self, search: str = "", limit: int = 500) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Read statistics and history on a private connection, for use off the UI thread."""
+        attempts = 5
+        for attempt in range(1, attempts + 1):
+            try:
+                with self._background_reader() as conn:
+                    return self._statistics_from(conn), self._fetch_history_impl(search, limit, conn=conn)
+            except sqlite3.OperationalError as exc:
+                if "interrupt" not in str(exc).lower() or attempt == attempts:
+                    raise
+                time.sleep(1.0)  # nhường cho lệnh ghi vừa ngắt lượt đọc này
+        raise AssertionError("unreachable")
 
     def _setup_pragmas(self) -> None:
         self._conn.execute("PRAGMA busy_timeout=30000")
@@ -82,10 +164,12 @@ class PORegistry:
         try:
             self._conn = sqlite3.connect(self._db_path, check_same_thread=False, timeout=30.0)
             self._setup_pragmas()
-            # Quick check database integrity
-            check = self._conn.execute("PRAGMA quick_check").fetchone()
-            if check and check[0] != "ok":
-                raise sqlite3.DatabaseError(f"Database corruption: {check[0]}")
+            # A full scan of the shared LAN database takes 15-20 s on a cold cache, so there it
+            # runs later in the background (check_integrity). Local files are checked right here.
+            if not self.is_network:
+                check = self._run_quick_check(self._conn)
+                if check != "ok":
+                    raise sqlite3.DatabaseError(f"Database corruption: {check}")
             self._create_tables()
         except (sqlite3.DatabaseError, sqlite3.OperationalError) as exc:
             if self._db_path != ":memory:" and any(
@@ -210,6 +294,8 @@ class PORegistry:
                 "MẤT KẾT NỐI MẠNG LAN: Không thể tự sinh số PO khi mất kết nối cơ sở dữ liệu LAN dùng chung để tránh trùng lặp."
             )
 
+        self._prepare_write()
+
         if target_date is None:
             target_date = datetime.now().date()
 
@@ -273,6 +359,7 @@ class PORegistry:
         DuplicateComboError
             If the exact combination already exists in the registry.
         """
+        self._prepare_write()
         return self._execute_with_auto_recovery(
             lambda: self._register_combo_impl(po, po_detail, po_sub, box)
         )
@@ -302,6 +389,7 @@ class PORegistry:
         self,
         combos: Sequence[tuple[str, str, str, str]],
     ) -> None:
+        self._prepare_write()
         return self._execute_with_auto_recovery(lambda: self._register_combos_impl(combos))
 
     def _register_combos_impl(
@@ -479,7 +567,10 @@ class PORegistry:
             lambda: self._fetch_history_impl(search, limit, offset)
         )
 
-    def _fetch_history_impl(self, search: str = "", limit: int = 500, offset: int = 0) -> list[dict[str, Any]]:
+    def _fetch_history_impl(
+        self, search: str = "", limit: int = 500, offset: int = 0, *, conn: sqlite3.Connection | None = None
+    ) -> list[dict[str, Any]]:
+        conn = conn or self._conn
         search = search.strip()
         if search:
             query = """
@@ -490,7 +581,7 @@ class PORegistry:
                 LIMIT ? OFFSET ?
             """
             pattern = f"%{search}%"
-            rows = self._conn.execute(query, (pattern, pattern, pattern, pattern, pattern, limit, offset)).fetchall()
+            rows = conn.execute(query, (pattern, pattern, pattern, pattern, pattern, limit, offset)).fetchall()
         else:
             query = """
                 SELECT po, po_detail, po_sub, box, created_at
@@ -498,7 +589,7 @@ class PORegistry:
                 ORDER BY created_at DESC
                 LIMIT ? OFFSET ?
             """
-            rows = self._conn.execute(query, (limit, offset)).fetchall()
+            rows = conn.execute(query, (limit, offset)).fetchall()
 
         return [
             {
@@ -513,13 +604,19 @@ class PORegistry:
 
     def get_statistics(self) -> dict[str, Any]:
         """Return high-level statistics about registered POs."""
-        total = self.count_registered()
-        today_row = self._conn.execute(
-            "SELECT COUNT(*) FROM po_registry WHERE date(created_at) = date('now','localtime')"
-        ).fetchone()
-        today_count = today_row[0] if today_row else 0
-        current_nn = self.current_nn()
+        return self._execute_with_auto_recovery(lambda: self._statistics_from(self._conn))
+
+    @staticmethod
+    def _statistics_from(conn: sqlite3.Connection) -> dict[str, Any]:
         today = datetime.now().date()
+        total = conn.execute("SELECT COUNT(*) FROM po_registry").fetchone()[0]
+        today_count = conn.execute(
+            "SELECT COUNT(*) FROM po_registry WHERE date(created_at) = date('now','localtime')"
+        ).fetchone()[0]
+        nn_row = conn.execute(
+            "SELECT next_nn FROM po_sequence WHERE date_key = ?", (today.strftime("%Y%m%d"),)
+        ).fetchone()
+        current_nn = nn_row[0] if nn_row else 1
         next_po = f"{AUTO_PO_PREFIX}{today.strftime('%y%m%d')}{current_nn:02d}"
         return {
             "total_count": total,
@@ -543,4 +640,5 @@ class PORegistry:
 
     def close(self) -> None:
         """Close the database connection."""
+        self._interrupt_readers()
         self._conn.close()

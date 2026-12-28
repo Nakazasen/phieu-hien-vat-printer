@@ -5,8 +5,8 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Iterable
-from dataclasses import replace
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
@@ -93,6 +93,31 @@ def format_error_for_user(error: BaseException | str, action: str) -> str:
     return f"Không thể {action}. Vui lòng kiểm tra lại thông tin, đường dẫn hoặc kết nối rồi thử lại."
 
 
+_AVAILABILITY_TTL_SECONDS = 5.0
+
+
+@dataclass(frozen=True)
+class InspectionLookup:
+    """Outcome of reading one part from the Inspection share."""
+
+    csv_file: Path | None
+    csv_data: InspectionCSVData | None
+    error: str
+    online: bool
+
+
+@dataclass
+class _LookupJob:
+    token: int
+    keys: list[tuple[str, str | None]]
+    on_ready: Callable[[], bool | None]
+    deferred: list[Callable[[], None]] = field(default_factory=list)
+
+
+def _is_remote_root(root: Path) -> bool:
+    return str(root).startswith("\\\\")
+
+
 class AppController:
     def __init__(self, state: AppState):
         self.app_state = state
@@ -108,6 +133,11 @@ class AppController:
             tuple[float, list[int], InspectionCSVData | None, str, Path | None, str],
         ] = {}
         self._cav_cache_ttl_seconds: float = 30.0
+        self._lookup_jobs: dict[str, _LookupJob] = {}
+        self._lookup_seq: int = 0
+        self._prefetched: dict[tuple[str, str, str], InspectionLookup] = {}
+        self._prefetched_online: bool | None = None
+        self._availability: tuple[str, float, bool] | None = None
 
     def clear_cav_cache(self) -> None:
         """Invalidate the in-memory CAV resolution cache."""
@@ -405,6 +435,8 @@ class AppController:
         }
 
     def add_record(self) -> None:
+        if self._wait_for_lookup(self.add_record):
+            return
         raw_code = self.app_state.item_code_var.get().strip().upper()
         if not self._enforce_manual_entry_gate(
             item_code=raw_code,
@@ -602,6 +634,8 @@ class AppController:
                 self.view.set_records(self.app_state.records, select_index=len(self.app_state.records) - 1)
 
     def update_selected_record(self) -> None:
+        if self._wait_for_lookup(self.update_selected_record):
+            return
         raw_code = self.app_state.item_code_var.get().strip().upper()
         if not self._enforce_manual_entry_gate(
             item_code=raw_code,
@@ -696,6 +730,8 @@ class AppController:
             self.view.append_log("Đã xóa toàn bộ dữ liệu trong app.")
 
     def import_from_excel(self) -> None:
+        if self._wait_for_lookup(self.import_from_excel):
+            return
         excel_path = self.app_state.excel_var.get().strip()
         if not excel_path:
             messagebox.showwarning(
@@ -727,6 +763,17 @@ class AppController:
                 self.view.append_log(f"Lỗi nhập dữ liệu Excel: {format_error_for_user(exc, 'đọc tệp Excel')}")
             return
 
+        keys = [
+            (r.item_code.strip().upper(), r.rev.strip()) for r in records if r.item_code.strip()
+        ]
+        self._with_inspection_data(
+            "import",
+            keys,
+            lambda: self._finish_excel_import(records, excel_path),
+            status=f"⏳ Đang đối chiếu {len(set(keys))} mã hàng với 5000PJ...",
+        )
+
+    def _finish_excel_import(self, records: list[SlipRecord], excel_path: str) -> None:
         empty_po_count = sum(1 for r in records if not r.po.strip())
         if empty_po_count > 0:
             try:
@@ -1205,8 +1252,35 @@ class AppController:
 
     # --- TIẾN TRÌNH GENERATE ---
     def start_generation(self) -> None:
+        if self._wait_for_lookup(self.start_generation):
+            return
         if not self._enforce_print_gate():
             return
+        keys: list[tuple[str, str | None]] = []
+        if getattr(self.app_state, "enforce_access_control", False) and not self._profile_allows_manual_entry():
+            keys = [
+                (code, None)
+                for code in dict.fromkeys(r.item_code.strip().upper() for r in self.app_state.records)
+                if code
+            ]
+        if not keys:
+            self._start_generation_now()
+            return
+        self._with_inspection_data(
+            "export", keys, self._start_generation_now, status="⏳ Đang kiểm tra mã hàng trên 5000PJ trước khi tạo PDF..."
+        )
+
+    def _profile_allows_manual_entry(self) -> bool:
+        profile = self._current_user_profile()
+        return bool(
+            profile
+            and (
+                profile.get("role") == ROLE_SUPER_ADMIN
+                or (profile.get("permissions") or {}).get("allow_manual_entry", False)
+            )
+        )
+
+    def _start_generation_now(self) -> None:
         if hasattr(self.app_state, "split_cav_var") and self.app_state.split_cav_var.get() and not self.app_state.selected_cavs:
             messagebox.showerror(
                 APP_TITLE,
@@ -1241,15 +1315,7 @@ class AppController:
             return
 
         if getattr(self.app_state, "enforce_access_control", False):
-            profile = self._current_user_profile()
-            allow_manual = bool(
-                profile
-                and (
-                    profile.get("role") == ROLE_SUPER_ADMIN
-                    or (profile.get("permissions") or {}).get("allow_manual_entry", False)
-                )
-            )
-            if not allow_manual:
+            if not self._profile_allows_manual_entry():
                 has_5000pj = self.is_inspection_source_available()
                 for code in {r.item_code.strip().upper() for r in records_snapshot if r.item_code.strip()}:
                     _, _, src = self.resolve_cav_for_item(code) if has_5000pj else ([], None, "offline")
@@ -1563,15 +1629,296 @@ class AppController:
     # --- CAV No. & PART MASTER ---
     def is_inspection_source_available(self) -> bool:
         """Return True if the Inspection_data root directory exists and is accessible."""
-        custom_root = None
-        if hasattr(self.app_state, "inspection_root_var"):
-            raw_root = self.app_state.inspection_root_var.get().strip()
-            if raw_root:
-                custom_root = raw_root
+        if self._prefetched_online is not None:
+            return self._prefetched_online
+        root = get_inspection_data_root(self._inspection_custom_root())
+        remote = _is_remote_root(root)
+        if remote and self._availability_is_fresh(root):
+            return self._availability[2]
         try:
-            return get_inspection_data_root(custom_root).is_dir()
+            online = root.is_dir()
         except OSError:
+            online = False
+        if remote:
+            self._availability = (str(root), time.monotonic(), online)
+        return online
+
+    def _inspection_custom_root(self) -> str | None:
+        if hasattr(self.app_state, "inspection_root_var"):
+            return self.app_state.inspection_root_var.get().strip() or None
+        return None
+
+    def _availability_is_fresh(self, root: Path) -> bool:
+        return (
+            self._availability is not None
+            and self._availability[0] == str(root)
+            and time.monotonic() - self._availability[1] < _AVAILABILITY_TTL_SECONDS
+        )
+
+    # --- TRA CỨU 5000PJ CHẠY NỀN ---
+    # Worker chỉ đọc mạng; mọi thay đổi trạng thái/Tk đều chạy ở luồng giao diện trong
+    # on_inspection_ready(), dùng lại đúng các hàm xử lý đồng bộ với dữ liệu đã đọc sẵn.
+
+    def _with_inspection_data(
+        self,
+        kind: str,
+        keys: list[tuple[str, str | None]],
+        on_ready: Callable[[], bool | None],
+        *,
+        reload: bool = False,
+        need_online: bool = True,
+        status: str = "",
+    ) -> None:
+        """Run ``on_ready`` on the UI thread once every (item_code, rev) in ``keys`` has been read."""
+        custom_root = self._inspection_custom_root()
+        root = get_inspection_data_root(custom_root)
+        now = time.monotonic()
+
+        def _is_cached(key: tuple[str, str | None]) -> bool:
+            hit = self._cav_cache.get((str(custom_root or ""), key[0], str(key[1] or "").strip()))
+            # Chừa vài giây để dữ liệu không hết hạn ngay giữa chừng
+            return hit is not None and now - hit[0] < self._cav_cache_ttl_seconds - 5
+
+        missing = [k for k in dict.fromkeys(keys) if reload or not _is_cached(k)]
+        replaced = self._lookup_jobs.pop(kind, None)
+        if replaced is not None and self.view and any(a != self.request_rev_lookup for a in replaced.deferred):
+            self.view.append_log("Đã hủy thao tác đang chờ vì biểu mẫu chuyển sang dữ liệu khác. Vui lòng thao tác lại.")
+        if (
+            not getattr(self.view, "supports_background_lookup", False)
+            or not _is_remote_root(root)
+            or (not missing and (not need_online or self._availability_is_fresh(root)))
+        ):
+            on_ready()
+            return
+
+        self._lookup_seq += 1
+        token = self._lookup_seq
+        self._lookup_jobs[kind] = _LookupJob(token, list(keys), on_ready)
+        if status:
+            self.app_state.status_var.set(status)
+        event_queue = self.app_state.event_queue
+
+        def _fetch(code: str, rev: str | None) -> InspectionLookup:
+            try:
+                return self._fetch_inspection(code, rev, custom_root)
+            except Exception as exc:  # noqa: BLE001
+                # Coi như mất kết nối để luồng giao diện không tự đọc lại mạng
+                log_error_event("INSPECTION_LOOKUP_ERROR", str(exc), item_code=code, error=exc)
+                return InspectionLookup(None, None, str(exc), False)
+
+        def _worker() -> None:
+            results: dict[tuple[str, str, str], InspectionLookup] = {}
+            online = False
+            try:
+                for code, rev in missing:
+                    found = _fetch(code, rev)
+                    results[(str(custom_root or ""), code, str(rev or "").strip())] = found
+                    data = found.csv_data
+                    if rev and data is not None and (data.is_from_old_archive or len(data.active_revisions) > 1):
+                        latest_key = (str(custom_root or ""), code, "")
+                        if latest_key not in results:
+                            results[latest_key] = _fetch(code, None)
+                online = any(r.online for r in results.values()) if results else root.is_dir()
+            except OSError:
+                online = False
+            finally:
+                event_queue.put(("inspection_ready", (kind, token, str(root), results, online)))
+
+        threading.Thread(target=_worker, daemon=True, name=f"inspection-{kind}").start()
+
+    def on_inspection_ready(self, payload: tuple) -> None:
+        """Apply a finished background lookup (UI thread only)."""
+        kind, token, root, results, online = payload
+        job = self._lookup_jobs.get(kind)
+        if job is None or job.token != token:
+            return
+        del self._lookup_jobs[kind]
+        self._availability = (root, time.monotonic(), online)
+        previous = (self._prefetched, self._prefetched_online)
+        self._prefetched, self._prefetched_online = results, online
+        try:
+            applied = job.on_ready()
+        finally:
+            self._prefetched, self._prefetched_online = previous
+        if applied is False:
+            if job.deferred:
+                self.app_state.status_var.set("Biểu mẫu đã thay đổi khi đang tra cứu. Vui lòng kiểm tra rồi thao tác lại.")
+            return
+        for action in job.deferred:
+            action()
+
+    def cancel_form_lookup(self) -> None:
+        self._lookup_jobs.pop("form", None)
+
+    def _wait_for_lookup(self, action: Callable[[], None]) -> bool:
+        """Return True when ``action`` must not run now because 5000PJ data is still loading.
+
+        A pending form lookup means the form can still show the previous part's name/Rev, so the
+        action is postponed until the data arrives instead of printing mixed-up information.
+        """
+        if "import" in self._lookup_jobs or "export" in self._lookup_jobs:
+            self.app_state.status_var.set("⏳ Đang đọc dữ liệu 5000PJ. Vui lòng đợi xong rồi thao tác lại.")
+            return True
+        job = self._lookup_jobs.get("form")
+        if job is None:
             return False
+        if action not in job.deferred:
+            job.deferred.append(action)
+        self.app_state.status_var.set("⏳ Đang tra cứu 5000PJ. Thao tác sẽ tự chạy tiếp khi có dữ liệu.")
+        return True
+
+    def _item_lookup_is_redundant(self, raw_code: str) -> bool:
+        """The form already holds the resolved data of this item code."""
+        return raw_code == getattr(self, "_last_resolved_cav_item_code", "") and bool(
+            (
+                self.app_state.item_name_var.get().strip()
+                and self.app_state.carton_qty_var.get().strip()
+                and self.app_state.rev_var.get().strip()
+            )
+            or getattr(self, "_last_resolved_cav_not_found", False)
+        )
+
+    def request_item_lookup(
+        self, *_args, force_reload: bool = False, on_done: Callable[[], None] | None = None
+    ) -> None:
+        """Non-blocking on_item_code_input_changed()."""
+        code = self.app_state.item_code_var.get().strip().upper()
+        if not code:
+            self.cancel_form_lookup()
+            self.on_item_code_input_changed(*_args, force_reload=force_reload)
+            return
+        pending = self._lookup_jobs.get("form")
+        if not force_reload:
+            if pending is not None and pending.keys == [(code, None)]:
+                return
+            if pending is None and _args and self._item_lookup_is_redundant(code):
+                return
+
+        def _apply() -> bool:
+            if self.app_state.item_code_var.get().strip().upper() != code:
+                return False
+            self.on_item_code_input_changed(*_args, force_reload=force_reload)
+            if on_done is not None:
+                on_done()
+            return True
+
+        self._with_inspection_data(
+            "form", [(code, None)], _apply, reload=force_reload, status=f"⏳ Đang tra cứu mã {code} trên 5000PJ..."
+        )
+
+    def request_rev_lookup(self, *_args) -> None:
+        """Non-blocking on_rev_input_changed()."""
+        code = self.app_state.item_code_var.get().strip().upper()
+        rev = self.app_state.rev_var.get().strip()
+        if not code or not self._rev_needs_lookup(rev):
+            return
+        pending = self._lookup_jobs.get("form")
+        if pending is not None:
+            if self.request_rev_lookup not in pending.deferred:
+                pending.deferred.append(self.request_rev_lookup)
+            return
+
+        def _apply() -> bool:
+            if (self.app_state.item_code_var.get().strip().upper(), self.app_state.rev_var.get().strip()) != (code, rev):
+                return False
+            self.on_rev_input_changed()
+            return True
+
+        self._with_inspection_data(
+            "form", [(code, rev)], _apply, need_online=False, status=f"⏳ Đang tra cứu mã {code} Rev {rev}..."
+        )
+
+    def request_cav_state_for_record(self, record: SlipRecord) -> None:
+        """Non-blocking sync_cav_state_for_record(): show the row's own CAV until 5000PJ answers."""
+        code = record.item_code.strip().upper()
+        shown_cav = record.cav_no
+
+        def _apply() -> bool:
+            records = self.app_state.records
+            index = self.app_state.selected_record_index
+            if index >= len(records) or records[index] is not record:
+                return False
+            if self.app_state.item_code_var.get().strip().upper() != code:
+                return False
+            edited_cav = self.app_state.cav_var.get()
+            self.sync_cav_state_for_record(record)
+            if edited_cav != shown_cav:
+                self.app_state.cav_var.set(edited_cav)
+            return True
+
+        self._with_inspection_data("form", [(code, record.rev)], _apply, need_online=False)
+        if "form" in self._lookup_jobs:
+            try:
+                own_cavs = parse_manual_cav_input(record.cav_no) if record.cav_no.strip() else []
+            except ValueError:
+                own_cavs = []
+            self.app_state.valid_cavs = list(own_cavs)
+            self.app_state.selected_cavs = list(own_cavs)
+            self.app_state.cav_source = "none"
+            self._last_resolved_cav_item_code = code
+            if self.view and hasattr(self.view, "data_tab") and hasattr(self.view.data_tab, "sync_cav_ui"):
+                self.view.data_tab.sync_cav_ui()
+
+    def _rev_needs_lookup(self, raw_rev: str) -> bool:
+        return (
+            len(raw_rev) == 2
+            and raw_rev.isdigit()
+            and 1 <= int(raw_rev) <= 99
+            and raw_rev != getattr(self, "_last_resolved_cav_rev", "")
+        )
+
+    def _fetch_inspection(
+        self, clean_code: str, preferred_rev: str | None, custom_root: str | None
+    ) -> InspectionLookup:
+        """Read one part from the Inspection share. Runs on worker threads: no Tk, no shared state."""
+        error = ""
+        online = True
+        csv_file: Path | None = None
+        csv_data: InspectionCSVData | None = None
+        try:
+            csv_file, active_files, active_revs, is_from_old = _find_inspection_csv_with_context(
+                clean_code,
+                preferred_rev=preferred_rev,
+                inspection_root=custom_root,
+            )
+            csv_data = parse_inspection_csv(csv_file)
+            if csv_data.item_code.strip().upper() != clean_code:
+                csv_data.item_code = clean_code
+            csv_data.active_csv_files = active_files
+            csv_data.active_revisions = active_revs
+            csv_data.is_from_old_archive = bool(is_from_old or csv_data.is_from_old_archive)
+            combined_warnings = list(csv_data.warnings)
+            if len(active_revs) > 1:
+                revs_str = ", ".join(f"Rev {r}" for r in active_revs)
+                files_str = ", ".join(active_files)
+                combined_warnings.append(
+                    f"Thư mục gốc của mã '{clean_code}' đang tồn tại đồng thời nhiều Revision ({revs_str}: {files_str}) "
+                    f"do QC chưa chuyển file cũ vào thư mục 'old'. Đang sử dụng file '{csv_file.name}' (Rev {csv_data.rev}, Ver {csv_data.version})."
+                )
+            csv_data.warnings = tuple(combined_warnings)
+        except Exception as exc:  # noqa: BLE001
+            csv_data = None
+            error = str(exc)
+            try:
+                online = csv_file is not None or get_inspection_data_root(custom_root).is_dir()
+            except OSError:
+                online = False
+            if online:
+                evt_type = "CSV_PARSE_ERROR" if csv_file is not None else "ITEM_CODE_NOT_FOUND"
+                log_error_event(
+                    evt_type,
+                    str(exc),
+                    item_code=clean_code,
+                    csv_path=csv_file,
+                    diagnostics=collect_inspection_diagnostics(
+                        clean_code,
+                        inspection_root=custom_root,
+                        csv_file=csv_file,
+                    ),
+                    error=exc,
+                    app_version=self._app_version_str(),
+                )
+        return InspectionLookup(csv_file, csv_data, error, online)
 
     def resolve_cav_for_item(
         self,
@@ -1606,48 +1953,10 @@ class AppController:
                 self._last_csv_lookup_error = c_err
                 return list(c_cavs), c_data, c_src
 
-        csv_file: Path | None = None
-        csv_data: InspectionCSVData | None = None
-        try:
-            csv_file, active_files, active_revs, is_from_old = _find_inspection_csv_with_context(
-                clean_code,
-                preferred_rev=preferred_rev,
-                inspection_root=custom_root,
-            )
-            self._last_found_csv_path = csv_file
-            csv_data = parse_inspection_csv(csv_file)
-            if csv_data.item_code.strip().upper() != clean_code:
-                csv_data.item_code = clean_code
-            csv_data.active_csv_files = active_files
-            csv_data.active_revisions = active_revs
-            csv_data.is_from_old_archive = bool(is_from_old or csv_data.is_from_old_archive)
-            combined_warnings = list(csv_data.warnings)
-            if len(active_revs) > 1:
-                revs_str = ", ".join(f"Rev {r}" for r in active_revs)
-                files_str = ", ".join(active_files)
-                combined_warnings.append(
-                    f"Thư mục gốc của mã '{clean_code}' đang tồn tại đồng thời nhiều Revision ({revs_str}: {files_str}) "
-                    f"do QC chưa chuyển file cũ vào thư mục 'old'. Đang sử dụng file '{csv_file.name}' (Rev {csv_data.rev}, Ver {csv_data.version})."
-                )
-            csv_data.warnings = tuple(combined_warnings)
-        except Exception as exc:  # noqa: BLE001
-            self._last_csv_lookup_error = str(exc)
-            csv_data = None
-            if self.is_inspection_source_available() or csv_file is not None:
-                evt_type = "CSV_PARSE_ERROR" if csv_file is not None else "ITEM_CODE_NOT_FOUND"
-                log_error_event(
-                    evt_type,
-                    str(exc),
-                    item_code=clean_code,
-                    csv_path=csv_file,
-                    diagnostics=collect_inspection_diagnostics(
-                        clean_code,
-                        inspection_root=custom_root,
-                        csv_file=csv_file,
-                    ),
-                    error=exc,
-                    app_version=self._app_version_str(),
-                )
+        raw = self._prefetched.get(cache_key) or self._fetch_inspection(clean_code, preferred_rev, custom_root)
+        csv_data = raw.csv_data
+        self._last_found_csv_path = raw.csv_file
+        self._last_csv_lookup_error = raw.error
 
         if csv_data is not None:
             result = (list(csv_data.valid_cavs), csv_data, "csv")
@@ -1661,7 +1970,7 @@ class AppController:
             )
             return result
 
-        if not self.is_inspection_source_available() and hasattr(self.app_state, "part_master"):
+        if not raw.online and hasattr(self.app_state, "part_master"):
             entry = self.app_state.part_master.get(clean_code)
             if entry is not None and entry.valid_cavs:
                 self._cav_cache[cache_key] = (
@@ -1739,9 +2048,7 @@ class AppController:
         """Re-resolve CSV data (including 'old/' archive subfolder) when user manually changes Revision on the form."""
         raw_code = self.app_state.item_code_var.get().strip().upper()
         raw_rev = self.app_state.rev_var.get().strip()
-        if not raw_code or not (len(raw_rev) == 2 and raw_rev.isdigit() and 1 <= int(raw_rev) <= 99):
-            return
-        if raw_rev == getattr(self, "_last_resolved_cav_rev", ""):
+        if not raw_code or not self._rev_needs_lookup(raw_rev):
             return
 
         valid_cavs, csv_data, source = self.resolve_cav_for_item(raw_code, preferred_rev=raw_rev)
@@ -1946,18 +2253,7 @@ class AppController:
 
         prev_code = getattr(self, "_last_resolved_cav_item_code", "")
         is_focus_out_only = bool(_args) and not force_reload
-        if (
-            is_focus_out_only
-            and raw_code == prev_code
-            and (
-                (
-                    self.app_state.item_name_var.get().strip()
-                    and self.app_state.carton_qty_var.get().strip()
-                    and self.app_state.rev_var.get().strip()
-                )
-                or getattr(self, "_last_resolved_cav_not_found", False)
-            )
-        ):
+        if is_focus_out_only and self._item_lookup_is_redundant(raw_code):
             return
 
         if prev_code and raw_code != prev_code:
@@ -2167,7 +2463,7 @@ class AppController:
                 if hasattr(self.view, "part_master_tab"):
                     self.view.part_master_tab.refresh_table()
             if self.app_state.item_code_var.get().strip().upper() == saved.item_code:
-                self.on_item_code_input_changed()
+                self.request_item_lookup()
         except ValueError as err:
             messagebox.showwarning("Lỗi danh mục linh kiện", format_error_for_user(err, 'lưu thông tin linh kiện'))
             self.app_state.master_status_var.set(f"Lỗi: {format_error_for_user(err, 'lưu thông tin linh kiện')}")

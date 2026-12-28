@@ -1,3 +1,4 @@
+import threading
 from tkinter import filedialog, messagebox, ttk
 
 import customtkinter as ctk
@@ -10,6 +11,7 @@ class HistoryTabPanel(ctk.CTkFrame):
         super().__init__(master, **kwargs)
         self.controller = controller
         self.app_state = controller.app_state
+        self._load_seq = 0
         self._build()
 
     def _build(self) -> None:
@@ -143,37 +145,69 @@ class HistoryTabPanel(ctk.CTkFrame):
 
     def refresh_history(self) -> None:
         search_query = self.app_state.history_search_var.get().strip()
+        registry = self.app_state.po_registry
+        self._load_seq += 1
+        if registry.is_network and getattr(self.controller.view, "supports_background_lookup", False):
+            # Đọc cả bảng PO trên LAN có thể mất nhiều giây: chạy nền, kết quả về qua event_queue
+            seq = self._load_seq
+            event_queue = self.app_state.event_queue
+            self.app_state.history_status_var.set("⏳ Đang tải lịch sử đăng ký từ LAN...")
+
+            def _worker() -> None:
+                try:
+                    payload = (seq, search_query, *registry.read_history_snapshot(search_query), None)
+                except Exception as exc:  # noqa: BLE001
+                    payload = (seq, search_query, {}, [], exc)
+                event_queue.put(("history_ready", payload))
+
+            threading.Thread(target=_worker, daemon=True, name="history-load").start()
+            return
         try:
-            # 1. Cập nhật số liệu thống kê
-            stats = self.app_state.po_registry.get_statistics()
-            self.app_state.history_total_var.set(f"{stats['total_count']:,} mã")
-            self.app_state.history_today_var.set(f"{stats['today_count']:,} mã")
-            self.app_state.history_next_po_var.set(stats["next_po"])
-
-            # 2. Xóa và nạp lại bảng dữ liệu
-            for item in self.history_tree.get_children():
-                self.history_tree.delete(item)
-
-            records = self.app_state.po_registry.fetch_history(search=search_query, limit=500)
-            for index, r in enumerate(records):
-                self.history_tree.insert(
-                    "",
-                    "end",
-                    iid=str(index),
-                    values=(r["created_at"], r["po"], r["po_detail"], r["po_sub"], r["box"]),
-                )
-
-            if search_query:
-                self.app_state.history_status_var.set(
-                    f"Tìm thấy {len(records)} kết quả cho từ khóa '{search_query}' (Giới hạn hiển thị 500 dòng gần nhất)."
-                )
-            else:
-                self.app_state.history_status_var.set(
-                    f"Đang hiển thị {len(records)} bản ghi đăng ký gần nhất trong cơ sở dữ liệu."
-                )
+            self._show_history(search_query, registry.get_statistics(), registry.fetch_history(search=search_query, limit=500))
         except Exception as exc:  # noqa: BLE001
+            self._show_history_error(exc)
+
+    def on_history_ready(self, payload: tuple) -> bool:
+        """Show a background load; return False when it failed and should be retried on the next visit."""
+        seq, search_query, stats, records, error = payload
+        if seq != self._load_seq:
+            return True
+        if error is not None:
+            self._show_history_error(error)
+            return False
+        self._show_history(search_query, stats, records)
+        return True
+
+    def _show_history_error(self, exc: Exception) -> None:
+        self.app_state.history_status_var.set(
+            f"Không thể tải lịch sử đăng ký: {format_error_for_user(exc, 'tải lịch sử đăng ký')}"
+        )
+
+    def _show_history(self, search_query: str, stats: dict, records: list[dict]) -> None:
+        # 1. Cập nhật số liệu thống kê
+        self.app_state.history_total_var.set(f"{stats['total_count']:,} mã")
+        self.app_state.history_today_var.set(f"{stats['today_count']:,} mã")
+        self.app_state.history_next_po_var.set(stats["next_po"])
+
+        # 2. Xóa và nạp lại bảng dữ liệu
+        for item in self.history_tree.get_children():
+            self.history_tree.delete(item)
+
+        for index, r in enumerate(records):
+            self.history_tree.insert(
+                "",
+                "end",
+                iid=str(index),
+                values=(r["created_at"], r["po"], r["po_detail"], r["po_sub"], r["box"]),
+            )
+
+        if search_query:
             self.app_state.history_status_var.set(
-                f"Không thể tải lịch sử đăng ký: {format_error_for_user(exc, 'tải lịch sử đăng ký')}"
+                f"Tìm thấy {len(records)} kết quả cho từ khóa '{search_query}' (Giới hạn hiển thị 500 dòng gần nhất)."
+            )
+        else:
+            self.app_state.history_status_var.set(
+                f"Đang hiển thị {len(records)} bản ghi đăng ký gần nhất trong cơ sở dữ liệu."
             )
 
     def clear_and_refresh(self) -> None:

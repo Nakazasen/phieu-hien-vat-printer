@@ -63,7 +63,7 @@ class DataTabPanel(ctk.CTkFrame):
 
         # Hàng 1: Mã hàng (*) | Tên hàng (*)
         self.item_code_entry = self._form_field(form_frame, 1, 0, "Mã hàng (*):", self.app_state.item_code_var, uppercase=True)
-        self.item_code_entry.bind("<FocusOut>", self.controller.on_item_code_input_changed, add="+")
+        self.item_code_entry.bind("<FocusOut>", self.controller.request_item_lookup, add="+")
         self.item_code_entry.bind("<Return>", self._on_item_code_return, add="+")
         self.item_code_entry.bind("<KP_Enter>", self._on_item_code_return, add="+")
         self.item_name_entry = self._form_field(form_frame, 1, 2, "Tên hàng (*):", self.app_state.item_name_var, uppercase=True)
@@ -83,7 +83,7 @@ class DataTabPanel(ctk.CTkFrame):
         self.box_entry.bind("<Return>", lambda _e: self._submit_form_or_advance(), add="+")
         self.box_entry.bind("<KP_Enter>", lambda _e: self._submit_form_or_advance(), add="+")
         self.rev_entry = self._form_field(form_frame, 3, 2, "Rev (*) (01–99):", self.app_state.rev_var)
-        self.rev_entry.bind("<FocusOut>", self.controller.on_rev_input_changed, add="+")
+        self.rev_entry.bind("<FocusOut>", self.controller.request_rev_lookup, add="+")
         self.rev_entry.bind("<Return>", lambda _e: self._submit_form_or_advance(), add="+")
         self.rev_entry.bind("<KP_Enter>", lambda _e: self._submit_form_or_advance(), add="+")
 
@@ -473,7 +473,13 @@ class DataTabPanel(ctk.CTkFrame):
         except Exception:  # noqa: BLE001
             pass
 
-        self.controller.on_item_code_input_changed(event, force_reload=True)
+        self.controller.request_item_lookup(event, force_reload=True, on_done=self._advance_focus_after_lookup)
+        return "break"
+
+    def _advance_focus_after_lookup(self) -> None:
+        focused = self.focus_get()
+        if focused is not None and not str(focused).startswith(str(self.item_code_entry)):
+            return  # người dùng đã chuyển sang ô khác trong lúc chờ
         if not self.app_state.item_name_var.get().strip():
             if hasattr(self.controller, "is_inspection_source_available") and self.controller.is_inspection_source_available():
                 self.item_code_entry.focus_set()
@@ -483,7 +489,6 @@ class DataTabPanel(ctk.CTkFrame):
             self.carton_qty_entry.focus_set()
         else:
             self.box_entry.focus_set()
-        return "break"
 
     def _toggle_manual_po(self) -> None:
         """Toggle manual PO number input (used when offline or override is requested)."""
@@ -675,8 +680,8 @@ class DataTabPanel(ctk.CTkFrame):
         self.app_state.rev_var.set(record.rev)
         self.app_state.lot_var.set("" if record.lot == (" " * 10) else record.lot)
         self.app_state.cav_var.set(record.cav_no)
-        if hasattr(self.controller, "sync_cav_state_for_record"):
-            self.controller.sync_cav_state_for_record(record)
+        if hasattr(self.controller, "request_cav_state_for_record"):
+            self.controller.request_cav_state_for_record(record)
         self.app_state.form_mode_var.set(f"Đang sửa dòng {record.row_number}")
 
         self.set_qr_payload_text(record.qr_payload)
@@ -746,6 +751,8 @@ class DataTabPanel(ctk.CTkFrame):
         self.controller.set_cav_selection(cav_num, bool(var.get()))
 
     def clear_form(self) -> None:
+        if hasattr(self.controller, "cancel_form_lookup"):
+            self.controller.cancel_form_lookup()
         for variable in (
             self.app_state.item_code_var, self.app_state.item_name_var, self.app_state.carton_qty_var,
             self.app_state.total_qty_var, self.app_state.po_var, self.app_state.po_detail_var,

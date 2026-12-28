@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from tkinter import messagebox, ttk
 from typing import Any
@@ -23,6 +24,7 @@ from core.access_control import (
     ROLE_SUPER_ADMIN,
     admin_role_for_machine,
 )
+from core.error_logger import log_error_event
 from core.kaizen_feedback import KANBAN_STATUS_CLARIFY
 from core.slip_printer_engine import (
     SlipRecord,
@@ -48,6 +50,9 @@ ctk.set_default_color_theme("green")
 
 
 class SlipPrinterApp(ctk.CTk):
+    # _drain_event_queue() nhận kết quả tra cứu nền từ AppController / HistoryTabPanel
+    supports_background_lookup = True
+
     def __init__(self):
         super().__init__()
         self.access_blocked = False
@@ -112,7 +117,7 @@ class SlipPrinterApp(ctk.CTk):
         )
 
         # Cờ "bẩn" cho tab Lịch sử: chỉ truy vấn DB khi dữ liệu thực sự thay đổi
-        self._history_dirty = False
+        self._history_dirty = True
 
         # 3. Setup sau khi render
         self.protocol("WM_DELETE_WINDOW", self.controller.on_close)
@@ -120,6 +125,11 @@ class SlipPrinterApp(ctk.CTk):
         self._update_job = self.after(1200, lambda: self.controller.check_for_update(automatic=True))
         self._prune_job = (
             self.after(2500, self._schedule_background_prune)
+            if not os.environ.get("PYTEST_CURRENT_TEST")
+            else None
+        )
+        self._integrity_job = (
+            self.after(5000, self._schedule_registry_integrity_check)
             if not os.environ.get("PYTEST_CURRENT_TEST")
             else None
         )
@@ -140,6 +150,8 @@ class SlipPrinterApp(ctk.CTk):
                 self.after_cancel(self._update_job)
             if getattr(self, "_prune_job", None):
                 self.after_cancel(self._prune_job)
+            if getattr(self, "_integrity_job", None):
+                self.after_cancel(self._integrity_job)
             if hasattr(self, "_tutorial_prompt_job") and self._tutorial_prompt_job:
                 self.after_cancel(self._tutorial_prompt_job)
             if hasattr(self, "_user_guide_window") and self._user_guide_window is not None:
@@ -293,8 +305,8 @@ class SlipPrinterApp(ctk.CTk):
         # Tab History
         self.history_tab = HistoryTabPanel(self.notebook, self.controller, corner_radius=0)
         self.notebook.add(self.history_tab, text="📊 Lịch sử Đăng ký EDI")
-        self.history_tab.refresh_history()
-        self._history_dirty = False
+        # Không nạp lịch sử lúc khởi động (đọc cả bảng PO trên LAN); nạp khi mở tab lần đầu.
+        self._history_dirty = True
 
         # Tab QR Scan (gom 2 nút Quét QR cũ vào 1 tab riêng cạnh Lịch sử Đăng ký EDI)
         self.qr_tab = QRScanTabPanel(self.notebook, self.controller, corner_radius=0)
@@ -520,7 +532,7 @@ class SlipPrinterApp(ctk.CTk):
 
     def _on_admin_users_changed(self) -> None:
         self.app_state.current_user_profile = self.app_state.access_registry.resolve_user()
-        self.controller.on_item_code_input_changed()
+        self.controller.request_item_lookup()
 
     def _dispatch_pc0575_feedback_background(self) -> None:
         if getattr(self, "_is_destroyed", False) or getattr(self, "access_blocked", False):
@@ -572,6 +584,40 @@ class SlipPrinterApp(ctk.CTk):
                 pass
 
         threading.Thread(target=_worker, daemon=True, name="inphieuhienvat-bg-prune").start()
+
+    def _schedule_registry_integrity_check(self) -> None:
+        """Scan the shared PO database off the UI thread, at most once per day on each machine.
+
+        The scan holds a read lock that delays writers on every other machine, hence the daily cap.
+        """
+        if getattr(self, "_is_destroyed", False) or getattr(self, "access_blocked", False):
+            return
+        registry = self.app_state.po_registry
+        if not registry.is_network:
+            return
+        marker = self.app_state.paths.data_dir / "registry_integrity_ok.txt"
+        today = datetime.now().date().isoformat()
+        event_queue = self.app_state.event_queue
+
+        def _worker() -> None:
+            try:
+                if marker.is_file() and marker.read_text(encoding="utf-8").strip() == today:
+                    return
+                for _attempt in range(3):
+                    verdict = registry.check_integrity()
+                    if verdict is True:
+                        marker.write_text(today, encoding="utf-8")
+                        return
+                    if verdict is False:
+                        event_queue.put(("registry_corrupt", None))
+                        return
+                    if getattr(self, "_is_destroyed", False):
+                        return
+                    time.sleep(60)
+            except Exception as exc:  # noqa: BLE001
+                log_error_event("REGISTRY_INTEGRITY_CHECK_ERROR", str(exc), error=exc)
+
+        threading.Thread(target=_worker, daemon=True, name="po-registry-integrity").start()
 
     def on_generation_start(self) -> None:
         self.sidebar.set_generate_button_state("disabled")
@@ -702,6 +748,25 @@ class SlipPrinterApp(ctk.CTk):
                     "3. Đảm bảo file PDF mẫu hợp lệ và không bị hỏng.",
                 )
                 self.sidebar.set_generate_button_state("normal")
+            elif event_type == "inspection_ready":
+                # Chạy ngoài vòng lặp này: xử lý có thể mở hộp thoại và không được chặn các sự kiện khác
+                self.after(1, lambda p=payload: self.controller.on_inspection_ready(p))
+            elif event_type == "history_ready":
+                if not self.history_tab.on_history_ready(payload):
+                    self._history_dirty = True
+            elif event_type == "registry_corrupt":
+                self.app_state.status_var.set("❌ Cơ sở dữ liệu PO trên LAN bị lỗi. Đã khóa sinh PO và xuất PDF.")
+                self.append_log("Kiểm tra nền phát hiện cơ sở dữ liệu PO trên LAN bị lỗi. Đã khóa mọi thao tác ghi.")
+                self.after(
+                    1,
+                    lambda: messagebox.showerror(
+                        APP_TITLE,
+                        "Cơ sở dữ liệu PO dùng chung trên LAN bị lỗi.\n\n"
+                        "Phần mềm đã khóa sinh PO và xuất PDF để tránh trùng số.\n"
+                        "👉 Vui lòng báo quản trị viên, không tự xóa tệp dữ liệu.",
+                        parent=self,
+                    ),
+                )
             elif event_type == "duplicate_race":
                 self.progress.set(0)
                 self.app_state.status_var.set("Có tem vừa được xuất trên máy khác")

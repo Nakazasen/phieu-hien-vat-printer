@@ -344,7 +344,7 @@ class PartMasterTabPanel(ctk.CTkFrame):
             self.app_state.item_code_var.set(entry.item_code)
             self.app_state.item_name_var.set(entry.item_name)
             self.app_state.rev_var.set(entry.rev)
-            self.controller.on_item_code_input_changed()
+            self.controller.request_item_lookup()
             if hasattr(self.controller, "view") and hasattr(self.controller.view, "notebook"):
                 self.controller.view.notebook.select(0)
                 if self.controller.view:
