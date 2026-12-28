@@ -152,6 +152,11 @@ class AppController:
     def set_view(self, view):
         self.view = view
 
+    def _built_tab(self, name: str):
+        """Return a tab panel only if it already exists; an unopened tab reads current state when built."""
+        finder = getattr(self.view, "built_tab", None)
+        return finder(name) if callable(finder) else getattr(self.view, name, None)
+
     def open_qr_scan_dialog(self) -> None:
         """Open modal dialog for scanning QR, Split (分割) and Return (戻入) operations."""
         from ui.components.qr_scan_dialog import QRScanDialog
@@ -175,8 +180,9 @@ class AppController:
                         self.view.data_tab.sync_sheet_spacing_badge()
                     self.view.data_tab.set_records(select_index=self.app_state.selected_record_index)
                 if self.view:
-                    if hasattr(self.view, "layout_tab") and hasattr(self.view.layout_tab, "sync_paper_target_ui"):
-                        self.view.layout_tab.sync_paper_target_ui("Letter")
+                    layout_tab = self._built_tab("layout_tab")
+                    if hasattr(layout_tab, "sync_paper_target_ui"):
+                        layout_tab.sync_paper_target_ui("Letter")
                     self.view.refresh_preview_image()
                     l_row = getattr(self.app_state, "letter_row_gap_mm_var", None)
                     l_col = getattr(self.app_state, "letter_column_gap_mm_var", None)
@@ -210,8 +216,9 @@ class AppController:
                     self.view.data_tab.sync_sheet_spacing_badge()
                 self.view.data_tab.set_records(select_index=self.app_state.selected_record_index)
             if self.view:
-                if hasattr(self.view, "layout_tab") and hasattr(self.view.layout_tab, "sync_paper_target_ui"):
-                    self.view.layout_tab.sync_paper_target_ui("A4")
+                layout_tab = self._built_tab("layout_tab")
+                if hasattr(layout_tab, "sync_paper_target_ui"):
+                    layout_tab.sync_paper_target_ui("A4")
                 self.view.refresh_preview_image()
                 a4_row = getattr(self.app_state, "a4_row_gap_mm_var", None)
                 a4_col = getattr(self.app_state, "a4_column_gap_mm_var", None)
@@ -1034,8 +1041,9 @@ class AppController:
         self.app_state.layout_config["options"]["hide_package_qty_box"] = is_hide_pkg
         save_layout_config(self.app_state.layout_config, self.app_state.layout_path)
         if self.view:
-            if hasattr(self.view, "layout_tab") and hasattr(self.view.layout_tab, "sync_option_ui"):
-                self.view.layout_tab.sync_option_ui()
+            layout_tab = self._built_tab("layout_tab")
+            if hasattr(layout_tab, "sync_option_ui"):
+                layout_tab.sync_option_ui()
             self.view.refresh_preview_image()
             msg = f"Đã lưu tùy chọn tem: [SL: {'Chỉ in 1 thùng' if is_hide_total else 'In kèm tổng SL'}] | [PACKAGE QTY: {'Ẩn' if is_hide_pkg else 'Hiện'}]"
             self.view.append_log(msg)
@@ -1066,8 +1074,9 @@ class AppController:
         self._sync_page_layout_vars_from_config()
         if self.view:
             self.view.refresh_layout_tree()
-            if hasattr(self.view, "layout_tab") and hasattr(self.view.layout_tab, "sync_option_ui"):
-                self.view.layout_tab.sync_option_ui()
+            layout_tab = self._built_tab("layout_tab")
+            if hasattr(layout_tab, "sync_option_ui"):
+                layout_tab.sync_option_ui()
             if hasattr(self.view, "data_tab") and hasattr(self.view.data_tab, "sync_sheet_spacing_badge"):
                 self.view.data_tab.sync_sheet_spacing_badge()
             self.view.refresh_preview_image()
@@ -1140,8 +1149,9 @@ class AppController:
         save_layout_config(self.app_state.layout_config, self.app_state.layout_path)
         if self.view:
             self.view.refresh_layout_tree()
-            if hasattr(self.view, "layout_tab") and hasattr(self.view.layout_tab, "sync_option_ui"):
-                self.view.layout_tab.sync_option_ui()
+            layout_tab = self._built_tab("layout_tab")
+            if hasattr(layout_tab, "sync_option_ui"):
+                layout_tab.sync_option_ui()
             if hasattr(self.view, "data_tab") and hasattr(self.view.data_tab, "sync_sheet_spacing_badge"):
                 self.view.data_tab.sync_sheet_spacing_badge()
             self.view.refresh_preview_image()

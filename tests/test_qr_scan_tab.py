@@ -106,14 +106,10 @@ def test_qr_tab_close_button_absent_when_embedded(qr_env):
 
 def test_main_window_qr_tab_next_to_history_tab():
     """The QR tab must be registered right after the EDI history tab in SlipPrinterApp."""
-    from ui.main_window import SlipPrinterApp
+    from ui.main_window import _LAZY_TABS
 
-    source = __import__("inspect").getsource(SlipPrinterApp._build_content)
-    history_pos = source.find('text="📊 Lịch sử Đăng ký EDI"')
-    qr_pos = source.find('text="📷 Quét QR"')
-    assert history_pos != -1, "History tab missing in _build_content"
-    assert qr_pos != -1, "QR tab missing in _build_content"
-    assert qr_pos > history_pos, "QR tab must be added after the history tab"
+    titles = [title for title, _panel_class in _LAZY_TABS.values()]
+    assert titles.index("📷 Quét QR") == titles.index("📊 Lịch sử Đăng ký EDI") + 1
 
 
 def test_qr_tab_focus_scan_entry(qr_env):

@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterable
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -1701,8 +1702,33 @@ def generate_preview_image(
     label floating on a full A4 page. Pass ``clip=None`` to render the full page.
     """
     overlay_buffer = create_overlay_pdf([record.with_payload()], layout_config)
-    merged_pdf_bytes = _merge_overlay_with_template_pages(overlay_buffer, template_pdf_path)
-    return render_pdf_first_page(merged_pdf_bytes, zoom=zoom, clip=clip)
+    area = tuple(clip) if clip is not None else None
+    background = _template_background(str(template_pdf_path), _file_version(template_pdf_path), zoom, area)
+    overlay = fitz.open(stream=overlay_buffer.getvalue(), filetype="pdf")
+    try:
+        layer = overlay[0].get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=clip, alpha=True)
+        text = Image.frombytes("RGBa", (layer.width, layer.height), layer.samples).convert("RGBA")
+    finally:
+        overlay.close()
+    image = background.copy()
+    image.paste(text, (0, 0), text)
+    return image
+
+
+def _file_version(path: str | Path) -> tuple[int, int]:
+    stat = Path(path).stat()
+    return stat.st_mtime_ns, stat.st_size
+
+
+@lru_cache(maxsize=4)
+def _template_background(
+    template_path: str, _version: tuple[int, int], zoom: float, clip: tuple[float, float, float, float] | None
+) -> Image.Image:
+    """Rasterized template page; identical for every record, so previews draw only their own text.
+
+    Screen preview only. Printed PDFs always go through _merge_overlay_with_template_pages().
+    """
+    return render_pdf_first_page(Path(template_path).read_bytes(), zoom=zoom, clip=fitz.Rect(clip) if clip else None)
 
 
 def generate_sheet_preview_image(
@@ -1723,13 +1749,31 @@ def generate_sheet_preview_image(
         start = 0
     slice_records = [rec.with_payload() for rec in records[start : start + layout.per_page]]
     overlay_buffer = create_overlay_pdf(slice_records, layout_config)
-    sheet_bytes = merge_overlay_with_template_bytes(
-        overlay_buffer,
-        template_pdf_path,
-        paper_size=paper_size,
-        layout_config=layout_config,
-    )
-    return render_pdf_first_page(sheet_bytes, zoom=zoom, clip=None)
+    # Đặt mẫu và lớp chữ thẳng lên tờ giấy: cùng vị trí với _compose_edi_labels_on_a4() nhưng bỏ bước
+    # ghép PDF chậm. Chỉ dùng để xem trên màn hình, không dùng để in.
+    template = fitz.open(str(template_pdf_path))
+    overlay = fitz.open(stream=overlay_buffer.getvalue(), filetype="pdf")
+    sheet = fitz.open()
+    try:
+        page = sheet.new_page(width=layout.page_width, height=layout.page_height)
+        for position in range(overlay.page_count):
+            destination = _label_rect(layout, position)
+            page.show_pdf_page(destination, template, 0, clip=EDI_TEMPLATE_CROP)
+            page.show_pdf_page(destination, overlay, position, clip=EDI_TEMPLATE_CROP)
+        if layout.draw_cut_guides:
+            _draw_cut_guides(page, layout)
+        pixmap = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+        return Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+    finally:
+        sheet.close()
+        overlay.close()
+        template.close()
+
+
+def _label_rect(layout: PaperLayout, position: int) -> fitz.Rect:
+    x0 = layout.left_margin + (position % layout.columns) * (layout.label_width + layout.column_gap)
+    y0 = layout.top_margin + (position // layout.columns) * (layout.label_height + layout.row_gap)
+    return fitz.Rect(x0, y0, x0 + layout.label_width, y0 + layout.label_height)
 
 
 def render_pdf_first_page(pdf_bytes: bytes, *, zoom: float = 1.35, clip: fitz.Rect | None = None) -> Image.Image:

@@ -38,6 +38,7 @@ from ui.app_controller import APP_TITLE, AppController
 from ui.app_state import AppState
 from ui.components.admin_kanban_dialog import verify_and_open_admin_kanban
 from ui.components.data_tab import DataTabPanel
+from ui.components.deferred_splitter import DeferredSplitter
 from ui.components.feedback_tab import FeedbackTabPanel
 from ui.components.history_tab import HistoryTabPanel
 from ui.components.layout_tab import LayoutTabPanel
@@ -47,6 +48,15 @@ from ui.components.sidebar import SidebarPanel
 from ui.preview_renderer import AsyncPreviewRenderer
 
 ctk.set_default_color_theme("green")
+
+# Tên thuộc tính -> (tiêu đề, lớp giao diện), đúng thứ tự hiển thị sau tab dữ liệu.
+_LAZY_TABS = {
+    "layout_tab": ("Chỉnh sửa Layout PDF", LayoutTabPanel),
+    "history_tab": ("📊 Lịch sử Đăng ký EDI", HistoryTabPanel),
+    "qr_tab": ("📷 Quét QR", QRScanTabPanel),
+    "part_master_tab": ("📋 Master Linh Kiện", PartMasterTabPanel),
+    "feedback_tab": ("💡 Đề xuất Cải tiến", FeedbackTabPanel),
+}
 
 
 class SlipPrinterApp(ctk.CTk):
@@ -187,7 +197,7 @@ class SlipPrinterApp(ctk.CTk):
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(0, weight=1)
 
-        self.splitter = ttk.Panedwindow(self, orient="horizontal")
+        self.splitter = DeferredSplitter(self)
         self.splitter.grid(row=0, column=0, sticky="nsew", padx=16, pady=12)
 
         sidebar_host = ctk.CTkFrame(self.splitter, corner_radius=14, fg_color=("gray94", "gray14"))
@@ -297,28 +307,16 @@ class SlipPrinterApp(ctk.CTk):
         self.notebook.add(self.data_tab, text="Dữ liệu và xem trước")
         self.data_tab.set_records(select_index=None)
 
-        # Tab Layout
-        self.layout_tab = LayoutTabPanel(self.notebook, self.controller, corner_radius=0)
-        self.notebook.add(self.layout_tab, text="Chỉnh sửa Layout PDF")
-        self.layout_tab.refresh_tree()
-
-        # Tab History
-        self.history_tab = HistoryTabPanel(self.notebook, self.controller, corner_radius=0)
-        self.notebook.add(self.history_tab, text="📊 Lịch sử Đăng ký EDI")
-        # Không nạp lịch sử lúc khởi động (đọc cả bảng PO trên LAN); nạp khi mở tab lần đầu.
+        # Các tab còn lại chỉ dựng khi mở lần đầu (hoặc khi có code truy cập self.<tên tab>).
+        # Lịch sử cũng chỉ nạp dữ liệu khi mở tab vì phải đọc cả bảng PO trên LAN.
         self._history_dirty = True
-
-        # Tab QR Scan (gom 2 nút Quét QR cũ vào 1 tab riêng cạnh Lịch sử Đăng ký EDI)
-        self.qr_tab = QRScanTabPanel(self.notebook, self.controller, corner_radius=0)
-        self.notebook.add(self.qr_tab, text="📷 Quét QR")
-
-        # Tab Master Linh Kiện
-        self.part_master_tab = PartMasterTabPanel(self.notebook, self.controller, corner_radius=0)
-        self.notebook.add(self.part_master_tab, text="📋 Master Linh Kiện")
-
-        # Tab Đề xuất Cải tiến & Phát vé PC0575
-        self.feedback_tab = FeedbackTabPanel(self.notebook, self.controller, corner_radius=0)
-        self.notebook.add(self.feedback_tab, text="💡 Đề xuất Cải tiến")
+        self._tab_panels: dict[str, ctk.CTkFrame] = {}
+        self._tab_placeholders: dict[str, ttk.Frame] = {}
+        for name, (title, _panel_class) in _LAZY_TABS.items():
+            placeholder = ttk.Frame(self.notebook)
+            ttk.Label(placeholder, text="⏳ Đang mở...").place(relx=0.5, rely=0.5, anchor="center")
+            self._tab_placeholders[name] = placeholder
+            self.notebook.add(placeholder, text=title)
 
         # Tự động nạp lại khi chuyển tab
         self.notebook.bind("<<NotebookTabChanged>>", self._on_notebook_tab_changed)
@@ -336,6 +334,40 @@ class SlipPrinterApp(ctk.CTk):
         self.log_box.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 6))
         self.log_box.insert("1.0", "Ứng dụng đã khởi động.\n")
         self.log_box.configure(state="disabled")
+
+    # --- TAB DỰNG KHI CẦN ---
+
+    def built_tab(self, name: str) -> ctk.CTkFrame | None:
+        """Return the tab panel if it has been built, without building it."""
+        return self._tab_panels.get(name)
+
+    def _ensure_tab(self, name: str) -> ctk.CTkFrame:
+        panel = self._tab_panels.get(name)
+        if panel is not None:
+            return panel
+        title, panel_class = _LAZY_TABS[name]
+        placeholder = self._tab_placeholders[name]
+        panel = panel_class(self.notebook, self.controller, corner_radius=0)
+        self._tab_panels[name] = panel
+        if name == "layout_tab":
+            panel.refresh_tree()
+            panel.sync_option_ui()
+            panel.sync_paper_target_ui(self.app_state.paper_size_var.get())
+
+        was_selected = self.notebook.select() == str(placeholder)
+        self.notebook.insert(self.notebook.index(placeholder), panel, text=title)
+        if was_selected:
+            self.notebook.select(panel)
+        self.notebook.forget(placeholder)
+        del self._tab_placeholders[name]
+        placeholder.destroy()
+        return panel
+
+    layout_tab = property(lambda self: self._ensure_tab("layout_tab"))
+    history_tab = property(lambda self: self._ensure_tab("history_tab"))
+    qr_tab = property(lambda self: self._ensure_tab("qr_tab"))
+    part_master_tab = property(lambda self: self._ensure_tab("part_master_tab"))
+    feedback_tab = property(lambda self: self._ensure_tab("feedback_tab"))
 
     def _apply_splitter_width(self) -> None:
         try:
@@ -434,7 +466,9 @@ class SlipPrinterApp(ctk.CTk):
         self.data_tab.update_preview_display()
 
     def refresh_layout_tree(self, select_id: str | None = None) -> None:
-        self.layout_tab.refresh_tree(select_id)
+        layout_tab = self.built_tab("layout_tab")
+        if layout_tab is not None:
+            layout_tab.refresh_tree(select_id)
 
     def refresh_history(self) -> None:
         self.history_tab.refresh_history()
@@ -442,7 +476,13 @@ class SlipPrinterApp(ctk.CTk):
 
     def _on_notebook_tab_changed(self, event) -> None:
         try:
-            selected_tab = event.widget.tab(event.widget.select(), "text")
+            selected_path = event.widget.select()
+            for name, placeholder in self._tab_placeholders.items():
+                if str(placeholder) == selected_path:
+                    self.update_idletasks()  # vẽ dòng "Đang mở..." trước khi dựng tab
+                    self._ensure_tab(name)
+                    return  # thay tab tạm bằng tab thật sẽ phát lại sự kiện này
+            selected_tab = event.widget.tab(selected_path, "text")
             if "Lịch sử" in selected_tab:
                 # Chỉ truy vấn DB khi dữ liệu thực sự thay đổi (dirty flag)
                 # → chuyển tab luôn mượt, không lag ngay cả trên máy yếu.
@@ -460,8 +500,9 @@ class SlipPrinterApp(ctk.CTk):
             elif "Cải tiến" in selected_tab:
                 if hasattr(self, "feedback_tab"):
                     self.feedback_tab.refresh_tickets()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            self.append_log(f"Lỗi khi mở tab: {exc}")
+            log_error_event("TAB_OPEN_ERROR", str(exc), error=exc)
 
     def _build_access_header_controls(self, preview_controls: ctk.CTkFrame) -> None:
         profile = getattr(self.app_state, "current_user_profile", None) or {}
