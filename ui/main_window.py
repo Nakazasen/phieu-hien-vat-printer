@@ -80,6 +80,7 @@ class SlipPrinterApp(ctk.CTk):
         self.app_state = AppState(self)
         self.controller = AppController(self.app_state)
         self.controller.set_view(self)
+        self.title(f"{APP_TITLE} — {self.controller.version_label()}")
 
         # 1.1 Cổng kiểm soát truy cập ban đầu (Chặn mở UI nếu user chưa đăng ký/bị khóa)
         if getattr(self.app_state, "enforce_access_control", False):
@@ -371,6 +372,10 @@ class SlipPrinterApp(ctk.CTk):
 
     def _apply_splitter_width(self) -> None:
         try:
+            # Trước khi cửa sổ có kích thước thật, Tk ép thanh chia về 0 và không trả lại sau đó.
+            if not self.splitter.winfo_ismapped() or self.splitter.winfo_width() <= self.sidebar_width:
+                self.after(50, self._apply_splitter_width)
+                return
             self.splitter.sashpos(0, self.sidebar_width)
         except Exception:  # noqa: BLE001, S110
             pass

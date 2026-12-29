@@ -149,6 +149,10 @@ class AppController:
         except Exception:  # noqa: BLE001
             return "unknown"
 
+    def version_label(self) -> str:
+        version = self._app_version_str()
+        return "Không rõ phiên bản" if version == "unknown" else f"Phiên bản {version}"
+
     def set_view(self, view):
         self.view = view
 

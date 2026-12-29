@@ -18,12 +18,21 @@ class SidebarPanel(ctk.CTkScrollableFrame):
         ctk.CTkLabel(self, text=APP_TITLE, font=ctk.CTkFont(size=28, weight="bold")).grid(
             row=0, column=0, sticky="w", padx=24, pady=(24, 2)
         )
+        about = ctk.CTkFrame(self, fg_color="transparent")
+        about.grid(row=1, column=0, sticky="w", padx=24, pady=(0, 4))
+        self.version_label = ctk.CTkLabel(
+            about,
+            text=self.controller.version_label(),
+            font=ctk.CTkFont(size=14, weight="bold"),
+            text_color=("#047857", "#34D399"),
+        )
+        self.version_label.grid(row=0, column=0, sticky="w")
         ctk.CTkLabel(
-            self,
+            about,
             text="Phát triển: Bùi Đức Vinh · Phòng PTHT Chế tạo",
             font=ctk.CTkFont(size=13),
             text_color=("gray40", "gray60"),
-        ).grid(row=1, column=0, sticky="w", padx=24, pady=(0, 4))
+        ).grid(row=1, column=0, sticky="w")
         ctk.CTkLabel(
             self,
             text="Chọn tệp Excel để nhập dữ liệu hoặc nhập trực tiếp, kiểm tra rồi tạo PDF.",

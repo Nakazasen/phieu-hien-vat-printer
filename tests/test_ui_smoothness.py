@@ -1,5 +1,6 @@
 """Tab dựng khi mở, thanh chia chỉ dàn lại khi thả, ảnh xem trước nhẹ nhưng giống bản in."""
 
+import json
 import time
 from pathlib import Path
 
@@ -80,6 +81,16 @@ def test_splitter_moves_panes_only_on_release(app):
     assert splitter._guide is None
 
 
+def test_sidebar_keeps_its_width_when_layout_timer_fires_before_window_is_shown(app):
+    app.withdraw()
+    app.update()
+    app.splitter.sashpos(0, 100)
+    app._apply_splitter_width()
+    assert app.splitter.sashpos(0) == 100
+    app.deiconify()
+    _pump(app, lambda: app.splitter.sashpos(0) == app.sidebar_width)
+
+
 # ------------------------------------------------------------------ ảnh xem trước
 
 
@@ -125,6 +136,16 @@ def test_sheet_preview_matches_print_pipeline(paper_size):
         zoom=0.95,
     )
     _assert_same_picture(preview, printed)
+
+
+def test_version_from_release_json_is_visible_in_title_and_sidebar(app, monkeypatch):
+    version = json.loads((TEMPLATE.parent / "release.json").read_text(encoding="utf-8-sig"))["version"]
+    assert app.title() == f"In Phiếu Hiện Vật — Phiên bản {version}"
+    assert app.sidebar.version_label.cget("text") == f"Phiên bản {version}"
+    assert app.sidebar.version_label.winfo_ismapped()
+
+    monkeypatch.setattr(app.controller, "_app_version_str", lambda: "unknown")
+    assert app.controller.version_label() == "Không rõ phiên bản"
 
 
 def test_preview_notices_replaced_template(tmp_path):
